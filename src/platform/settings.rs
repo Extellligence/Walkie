@@ -344,13 +344,15 @@ unsafe fn gdip_round_rect(
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Captured {
+pub enum Captured {
     Chord(Chord),
     Cancelled,
 }
 
 struct Capture {
     hwnd: isize,
+    notify_msg: u32,
+    paused_hotkey: bool,
     hook: isize,
     mouse: isize,
     result: Option<Captured>,
@@ -367,6 +369,8 @@ impl Capture {
     const fn empty() -> Capture {
         Capture {
             hwnd: 0,
+            notify_msg: WM_CHORD,
+            paused_hotkey: false,
             hook: 0,
             mouse: 0,
             result: None,
@@ -1927,6 +1931,80 @@ fn lock_capture() -> MutexGuard<'static, Capture> {
     }
 }
 
+/// Begin global low-level keyboard + mouse shortcut capture, posting `notify_msg`
+/// to `hwnd` once a chord/key/button is captured or `Esc` cancels.
+/// Automatically pauses the main dictation hotkey hook while active.
+pub unsafe fn start_chord_capture(hwnd: HWND, notify_msg: u32) -> Result<(), String> {
+    unsafe { cancel_chord_capture() };
+    let held = |key: u16| (unsafe { GetAsyncKeyState(key as i32) } as u16 & 0x8000) != 0;
+    let init_ctrl = held(VK_CONTROL);
+    let init_alt = held(VK_MENU);
+    let init_shift = held(VK_SHIFT);
+    let init_win = held(VK_LWIN) || held(VK_RWIN);
+    let hook =
+        unsafe { SetWindowsHookExW(WH_KEYBOARD_LL as i32, Some(capture_hook), std::ptr::null_mut(), 0) };
+    if hook.is_null() {
+        return Err(String::from("Could not read the keyboard — a security tool may block it."));
+    }
+    let mouse =
+        unsafe { SetWindowsHookExW(WH_MOUSE_LL as i32, Some(capture_mouse_hook), std::ptr::null_mut(), 0) };
+    hotkey::set_paused(true);
+    {
+        let mut cap = lock_capture();
+        cap.hwnd = hwnd as isize;
+        cap.notify_msg = notify_msg;
+        cap.paused_hotkey = true;
+        cap.hook = hook as isize;
+        cap.mouse = mouse as isize;
+        cap.result = None;
+        cap.lone = 0;
+        cap.busy = false;
+        cap.ctrl = init_ctrl;
+        cap.alt = init_alt;
+        cap.shift = init_shift;
+        cap.win = init_win;
+        cap.swallowed = [false; 256];
+    }
+    Ok(())
+}
+
+/// Complete an active capture, unhook, resume the main hotkey hook, and return the result.
+pub unsafe fn finish_chord_capture() -> Option<Captured> {
+    let (result, resume) = {
+        let mut cap = lock_capture();
+        let result = cap.result.take();
+        let resume = cap.paused_hotkey;
+        cap.paused_hotkey = false;
+        cap.hwnd = 0;
+        cap.notify_msg = WM_CHORD;
+        cap.lone = 0;
+        cap.busy = false;
+        cap.ctrl = false;
+        cap.alt = false;
+        cap.shift = false;
+        cap.win = false;
+        cap.swallowed = [false; 256];
+        if cap.hook != 0 {
+            unsafe { UnhookWindowsHookEx(cap.hook as *mut core::ffi::c_void) };
+            cap.hook = 0;
+        }
+        if cap.mouse != 0 {
+            unsafe { UnhookWindowsHookEx(cap.mouse as *mut core::ffi::c_void) };
+            cap.mouse = 0;
+        }
+        (result, resume)
+    };
+    if resume {
+        hotkey::set_paused(false);
+    }
+    result
+}
+
+/// Cancel any active capture without returning a result.
+pub unsafe fn cancel_chord_capture() {
+    let _ = unsafe { finish_chord_capture() };
+}
+
 unsafe fn begin_capture(raw: *mut Model) {
     let (hwnd, capture_ctl, hint_ctl) = {
         let m = unsafe { &*raw };
@@ -1951,6 +2029,8 @@ unsafe fn begin_capture(raw: *mut Model) {
     {
         let mut cap = lock_capture();
         cap.hwnd = hwnd as isize;
+        cap.notify_msg = WM_CHORD;
+        cap.paused_hotkey = false;
         cap.hook = hook as isize;
         cap.mouse = mouse as isize;
         cap.result = None;
@@ -2072,18 +2152,19 @@ unsafe extern "system" fn capture_hook(code: i32, wparam: WPARAM, lparam: LPARAM
         _ => return pass(wparam, lparam),
     };
 
-    let (hwnd, notify, swallow) = {
+    let (hwnd, msg, notify, swallow) = {
         let mut cap = lock_capture();
         if cap.hwnd == 0 {
             drop(cap);
             return pass(wparam, lparam);
         }
         let hwnd = cap.hwnd as HWND;
+        let msg = cap.notify_msg;
         let (notify, swallow) = cap.on_key(vk, pressed);
-        (hwnd, notify, swallow)
+        (hwnd, msg, notify, swallow)
     };
     if notify {
-        unsafe { PostMessageW(hwnd, WM_CHORD, 0, 0) };
+        unsafe { PostMessageW(hwnd, msg, 0, 0) };
     }
     if swallow { 1 } else { pass(wparam, lparam) }
 }
@@ -2100,18 +2181,19 @@ unsafe extern "system" fn capture_mouse_hook(code: i32, wparam: WPARAM, lparam: 
     let Some((vk, pressed)) = hotkey::mouse_button(wparam as u32, mouse.mouse_data) else {
         return pass(wparam, lparam);
     };
-    let (hwnd, notify, swallow) = {
+    let (hwnd, msg, notify, swallow) = {
         let mut cap = lock_capture();
         if cap.hwnd == 0 {
             drop(cap);
             return pass(wparam, lparam);
         }
         let hwnd = cap.hwnd as HWND;
+        let msg = cap.notify_msg;
         let (notify, swallow) = cap.on_mouse(vk, pressed);
-        (hwnd, notify, swallow)
+        (hwnd, msg, notify, swallow)
     };
     if notify {
-        unsafe { PostMessageW(hwnd, WM_CHORD, 0, 0) };
+        unsafe { PostMessageW(hwnd, msg, 0, 0) };
     }
     if swallow { 1 } else { pass(wparam, lparam) }
 }

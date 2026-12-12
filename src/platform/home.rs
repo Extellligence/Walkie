@@ -48,6 +48,7 @@ use crate::history::{self, HistoryEntry, WeeklyStats};
 use crate::langs;
 use crate::platform::hotkey::Chord;
 use crate::platform::icon;
+use crate::platform::settings::{self, Captured};
 use crate::platform::surface::{Align, Canvas, Families, Font, fade};
 use crate::polish::{AppCategory, SnippetRule, StyleMap, VOCAB_PACKS, VocabRule, WritingStyle};
 use crate::translation::{self, TranslationConfig};
@@ -61,6 +62,7 @@ const WM_HOME_OPEN: u32 = WM_APP + 3;
 const WM_HOME_SHOW: u32 = WM_APP + 4;
 const WM_HOME_HIDE: u32 = WM_APP + 5;
 const WM_HOME_PROF_ASYNC: u32 = WM_APP + 6;
+const WM_HOME_CAPTURED: u32 = WM_APP + 7;
 
 const WIN_SHORTCUT_PRESETS: &[(&str, &str)] = &[
     ("Ctrl+Alt+D", "ctrl+alt+d"),
@@ -573,6 +575,8 @@ enum Zone {
     ProfReset,
     ProfActive,
     ProfInCycle,
+    ProfRecordCycle,
+    ProfRecordDirect,
     ProfClearShortcut,
     ProfTest,
     ProfSave,
@@ -582,6 +586,7 @@ enum Zone {
     DownloadPack(usize),
     RemovePack(usize),
     // Settings (inline)
+    SetRecordShortcut,
     SetPresetCycle,
     SetApplyShortcut,
     SetMicCycle,
@@ -591,6 +596,13 @@ enum Zone {
     Theme(usize),
     CheckUpdates,
     Quit,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CaptureTarget {
+    HoldToTalk,
+    ProfCycle,
+    ProfDirect,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -620,6 +632,7 @@ struct Model {
     tracking: bool,
     // Inline editing & profile draft state
     focus: Option<EditField>,
+    capture_target: Option<CaptureTarget>,
     chord_draft: String,
     chord_loaded: Option<String>,
     chord_hint: Option<String>,
@@ -935,8 +948,9 @@ fn zones(m: &Model, view: &View) -> Vec<(Zone, RECT)> {
                 let c1 = sy + 38;
                 out.push((Zone::ProfEnable, rect(dpi, x0 + 394, c1 + 34, x0 + 436, c1 + 56)));
                 out.push((Zone::ProfRemember, rect(dpi, x0 + pw - 58, c1 + 34, x0 + pw - 16, c1 + 56)));
-                out.push((Zone::Edit(EditField::ProfCycle), rect(dpi, x0 + 124, c1 + 70, x0 + 266, c1 + 96)));
-                out.push((Zone::ProfCycleTimeout, rect(dpi, x0 + 350, c1 + 70, x0 + 434, c1 + 96)));
+                out.push((Zone::Edit(EditField::ProfCycle), rect(dpi, x0 + 124, c1 + 70, x0 + 252, c1 + 96)));
+                out.push((Zone::ProfRecordCycle, rect(dpi, x0 + 258, c1 + 70, x0 + 338, c1 + 96)));
+                out.push((Zone::ProfCycleTimeout, rect(dpi, x0 + 414, c1 + 70, x0 + 494, c1 + 96)));
                 let lw = 348;
                 let rx = x0 + lw + 14;
                 let rw = pw - lw - 14;
@@ -952,7 +966,8 @@ fn zones(m: &Model, view: &View) -> Vec<(Zone, RECT)> {
                 out.push((Zone::ProfInCycle, rect(dpi, rx + rw - 58, mid + 34, rx + rw - 16, mid + 56)));
                 out.push((Zone::Edit(EditField::ProfName), rect(dpi, rx + 130, mid + 72, rx + rw - 16, mid + 98)));
                 out.push((Zone::Edit(EditField::ProfTarget), rect(dpi, rx + 130, mid + 106, rx + rw - 16, mid + 132)));
-                out.push((Zone::Edit(EditField::ProfShortcut), rect(dpi, rx + 130, mid + 140, rx + rw - 94, mid + 166)));
+                out.push((Zone::Edit(EditField::ProfShortcut), rect(dpi, rx + 130, mid + 140, rx + rw - 178, mid + 166)));
+                out.push((Zone::ProfRecordDirect, rect(dpi, rx + rw - 172, mid + 140, rx + rw - 92, mid + 166)));
                 out.push((Zone::ProfClearShortcut, rect(dpi, rx + rw - 86, mid + 140, rx + rw - 16, mid + 166)));
                 out.push((Zone::Edit(EditField::ProfInstruction), rect(dpi, rx + 130, mid + 174, rx + rw - 16, mid + 276)));
             }
@@ -989,25 +1004,26 @@ fn zones(m: &Model, view: &View) -> Vec<(Zone, RECT)> {
         }
         Page::Settings => {
             out.push((Zone::Quit, rect(dpi, x0 + pw - 108, y0, x0 + pw, y0 + 28)));
-            // Card 1: Shortcut & Mic (inline!)
-            let c1 = y0 + 38;
-            out.push((Zone::Edit(EditField::SetChord), rect(dpi, x0 + 124, c1 + 36, x0 + 332, c1 + 64)));
-            out.push((Zone::SetPresetCycle, rect(dpi, x0 + 340, c1 + 36, x0 + 454, c1 + 64)));
-            out.push((Zone::SetApplyShortcut, rect(dpi, x0 + 462, c1 + 36, x0 + 542, c1 + 64)));
-            out.push((Zone::SetMicCycle, rect(dpi, x0 + 646, c1 + 36, x0 + pw - 16, c1 + 64)));
+            // Card 1: Shortcut & Mic (2-row layout matching macOS)
+            let c1 = y0 + 36;
+            out.push((Zone::Edit(EditField::SetChord), rect(dpi, x0 + 124, c1 + 32, x0 + pw - 266, c1 + 60)));
+            out.push((Zone::SetRecordShortcut, rect(dpi, x0 + pw - 258, c1 + 32, x0 + pw - 108, c1 + 60)));
+            out.push((Zone::SetApplyShortcut, rect(dpi, x0 + pw - 100, c1 + 32, x0 + pw - 16, c1 + 60)));
+            out.push((Zone::SetPresetCycle, rect(dpi, x0 + 124, c1 + 68, x0 + 468, c1 + 96)));
+            out.push((Zone::SetMicCycle, rect(dpi, x0 + 578, c1 + 68, x0 + pw - 16, c1 + 96)));
             // Card 2: Dictation & Delivery
-            let c2 = y0 + 140;
-            out.push((Zone::HandsFree, rect(dpi, x0 + pw - 58, c2 + 40, x0 + pw - 16, c2 + 62)));
-            out.push((Zone::SoundCues, rect(dpi, x0 + pw - 58, c2 + 74, x0 + pw - 16, c2 + 96)));
-            out.push((Zone::Live, rect(dpi, x0 + pw - 58, c2 + 108, x0 + pw - 16, c2 + 130)));
+            let c2 = y0 + 168;
+            out.push((Zone::HandsFree, rect(dpi, x0 + pw - 58, c2 + 38, x0 + pw - 16, c2 + 60)));
+            out.push((Zone::SoundCues, rect(dpi, x0 + pw - 58, c2 + 72, x0 + pw - 16, c2 + 94)));
+            out.push((Zone::Live, rect(dpi, x0 + pw - 58, c2 + 106, x0 + pw - 16, c2 + 128)));
             for i in 0..2 {
                 out.push((
                     Zone::DeliveryMode(i),
-                    seg_item_rect(dpi, x0 + pw - 336, c2 + 142, 320, 28, 2, i),
+                    seg_item_rect(dpi, x0 + pw - 336, c2 + 138, 320, 28, 2, i),
                 ));
             }
             // Card 3: Appearance, Active Tray Icon Color & Updates
-            let c3 = y0 + 330;
+            let c3 = y0 + 354;
             out.push((Zone::Autostart, rect(dpi, x0 + pw - 58, c3 + 38, x0 + pw - 16, c3 + 60)));
             for i in 0..3 {
                 out.push((
@@ -1121,6 +1137,7 @@ fn run(tx: Sender<Event>, start_hidden: bool, ready: Sender<Result<isize, String
             pressed: None,
             tracking: false,
             focus: None,
+            capture_target: None,
             chord_draft: String::new(),
             chord_loaded: None,
             chord_hint: None,
@@ -1185,7 +1202,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_ERASEBKGND => 1,
         WM_CLOSE => {
+            if !raw.is_null() {
+                cancel_inline_capture(unsafe { &mut *raw });
+            }
             unsafe { ShowWindow(hwnd, SW_HIDE) };
+            0
+        }
+        WM_HOME_CAPTURED => {
+            if !raw.is_null() {
+                finish_inline_capture(unsafe { &mut *raw });
+            }
+            unsafe { redraw(hwnd) };
             0
         }
         WM_HOME_REFRESH => {
@@ -1309,6 +1336,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             0
         }
         WM_HOME_QUIT => {
+            if !raw.is_null() {
+                cancel_inline_capture(unsafe { &mut *raw });
+            }
             unsafe { DestroyWindow(hwnd) };
             0
         }
@@ -1322,12 +1352,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             0
         }
         WM_HOME_HIDE => {
+            if !raw.is_null() {
+                cancel_inline_capture(unsafe { &mut *raw });
+            }
             unsafe { ShowWindow(hwnd, SW_HIDE) };
             0
         }
         WM_HOME_OPEN => {
             if !raw.is_null() {
                 let m = unsafe { &mut *raw };
+                cancel_inline_capture(m);
                 m.page = Page::from_index(wparam);
                 if m.page == Page::Ai {
                     m.ai_subtab = (lparam as usize).min(2);
@@ -1503,6 +1537,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             0
         }
         WM_DESTROY => {
+            unsafe { settings::cancel_chord_capture() };
             HWND_SLOT.store(0, Ordering::Relaxed);
             unsafe {
                 windows_sys::Win32::UI::WindowsAndMessaging::SetWindowLongPtrW(
@@ -1582,6 +1617,112 @@ fn active_field_mut(m: &mut Model, field: EditField) -> Option<&mut String> {
     }
 }
 
+fn start_inline_capture(m: &mut Model, target: CaptureTarget) {
+    if m.capture_target == Some(target) {
+        cancel_inline_capture(m);
+        return;
+    }
+    cancel_inline_capture(m);
+    m.focus = None;
+    let hwnd = HWND_SLOT.load(Ordering::Relaxed) as HWND;
+    if hwnd.is_null() {
+        return;
+    }
+    match unsafe { settings::start_chord_capture(hwnd, WM_HOME_CAPTURED) } {
+        Ok(()) => {
+            m.capture_target = Some(target);
+            match target {
+                CaptureTarget::HoldToTalk => {
+                    m.chord_hint = Some(String::from(
+                        "Listening… press any key, mouse button, or chord (Esc cancels).",
+                    ));
+                }
+                CaptureTarget::ProfCycle | CaptureTarget::ProfDirect => {
+                    m.prof_status = String::from(
+                        "Listening… press any key, mouse button, or chord (Esc cancels).",
+                    );
+                    m.prof_status_ok = None;
+                }
+            }
+        }
+        Err(err) => match target {
+            CaptureTarget::HoldToTalk => m.chord_hint = Some(err),
+            CaptureTarget::ProfCycle | CaptureTarget::ProfDirect => {
+                m.prof_status = err;
+                m.prof_status_ok = Some(false);
+            }
+        },
+    }
+}
+
+fn cancel_inline_capture(m: &mut Model) {
+    if let Some(prev) = m.capture_target.take() {
+        unsafe { settings::cancel_chord_capture() };
+        match prev {
+            CaptureTarget::HoldToTalk => {
+                m.chord_hint = Some(String::from("Recording cancelled."));
+            }
+            CaptureTarget::ProfCycle | CaptureTarget::ProfDirect => {
+                m.prof_status = String::from("Shortcut recording cancelled.");
+                m.prof_status_ok = None;
+            }
+        }
+    }
+}
+
+fn finish_inline_capture(m: &mut Model) {
+    let result = unsafe { settings::finish_chord_capture() };
+    let Some(target) = m.capture_target.take() else {
+        return;
+    };
+    match result {
+        Some(Captured::Chord(chord)) => {
+            let desc = chord.describe();
+            match target {
+                CaptureTarget::HoldToTalk => {
+                    if m.chord_loaded.is_none() {
+                        m.chord_loaded = Some(lock_view().chord.clone());
+                    }
+                    m.chord_draft = desc.clone();
+                    m.chord_hint = Some(format!("Captured {desc} — click Apply to activate."));
+                }
+                CaptureTarget::ProfCycle | CaptureTarget::ProfDirect => {
+                    let low = desc.to_lowercase();
+                    if low.len() == 1 && low.as_bytes()[0].is_ascii_alphanumeric() {
+                        m.prof_status = String::from(
+                            "Only a letter/digit was detected (Fn may be invisible on this keyboard). Try Ctrl+Alt+B or another chord.",
+                        );
+                        m.prof_status_ok = Some(false);
+                    } else if target == CaptureTarget::ProfCycle {
+                        let cfg = ensure_prof_draft(m);
+                        cfg.cycle_shortcut = desc.clone();
+                        profile_edited(m);
+                        m.prof_status = format!("Captured {desc} — click Save Profiles to apply.");
+                        m.prof_status_ok = None;
+                    } else {
+                        let idx = m.prof_index;
+                        let cfg = ensure_prof_draft(m);
+                        if let Some(p) = cfg.profiles.get_mut(idx) {
+                            p.shortcut = desc.clone();
+                            profile_edited(m);
+                            m.prof_status = format!("Captured {desc} — click Save Profiles to apply.");
+                            m.prof_status_ok = None;
+                        }
+                    }
+                }
+            }
+        }
+        Some(Captured::Cancelled) => match target {
+            CaptureTarget::HoldToTalk => m.chord_hint = Some(String::from("Shortcut unchanged.")),
+            CaptureTarget::ProfCycle | CaptureTarget::ProfDirect => {
+                m.prof_status = String::from("Shortcut unchanged.");
+                m.prof_status_ok = None;
+            }
+        },
+        None => {}
+    }
+}
+
 fn apply_win_shortcut(m: &mut Model) {
     let text = m.chord_draft.trim().to_owned();
     let device = lock_view().device.clone();
@@ -1615,12 +1756,18 @@ fn rgb_cr((r, g, b): (u8, u8, u8)) -> u32 {
 }
 
 fn act(m: &mut Model, zone: Zone) -> bool {
-    let send = |cmd: Cmd| {
-        let _ = m.tx.send(Event::Cmd(cmd));
-    };
     if !matches!(zone, Zone::Edit(_)) {
         m.focus = None;
     }
+    if !matches!(
+        zone,
+        Zone::SetRecordShortcut | Zone::ProfRecordCycle | Zone::ProfRecordDirect
+    ) {
+        cancel_inline_capture(m);
+    }
+    let send = |cmd: Cmd| {
+        let _ = m.tx.send(Event::Cmd(cmd));
+    };
     match zone {
         Zone::Close => return true,
         Zone::Tab(page) => {
@@ -1832,6 +1979,7 @@ fn act(m: &mut Model, zone: Zone) -> bool {
             };
             send(Cmd::SetTheme(theme));
         }
+        Zone::SetRecordShortcut => start_inline_capture(m, CaptureTarget::HoldToTalk),
         Zone::SetPresetCycle => {
             let cur = m.chord_draft.trim().to_ascii_lowercase();
             let pos = WIN_SHORTCUT_PRESETS
@@ -1930,6 +2078,8 @@ fn act(m: &mut Model, zone: Zone) -> bool {
                 profile_edited(m);
             }
         }
+        Zone::ProfRecordCycle => start_inline_capture(m, CaptureTarget::ProfCycle),
+        Zone::ProfRecordDirect => start_inline_capture(m, CaptureTarget::ProfDirect),
         Zone::ProfClearShortcut => {
             let idx = m.prof_index;
             let cfg = ensure_prof_draft(m);
@@ -3130,11 +3280,13 @@ fn draw_profiles_subpane(m: &Model, c: &Canvas, p: &Palette, view: &View, sy: i3
     draw_switch(c, p, dpi, x0 + pw - 58, c1 + 34, cfg.remember, m.hover == Some(Zone::ProfRemember), true);
 
     c.text("Switch shortcut", &rect(dpi, x0 + 16, c1 + 72, x0 + 120, c1 + 94), f.small_bold.as_ref(), p.text_primary, Align::Left);
-    draw_input_box(c, p, f, dpi, x0 + 124, c1 + 70, x0 + 266, c1 + 96, &cfg.cycle_shortcut, "Optional", m.focus == Some(EditField::ProfCycle), false);
-    c.text("Timeout", &rect(dpi, x0 + 284, c1 + 72, x0 + 346, c1 + 94), f.small_bold.as_ref(), p.text_primary, Align::Left);
-    draw_button(c, p, dpi, x0 + 350, c1 + 70, x0 + 434, c1 + 96, &format!("{} s ▾", cfg.timeout_secs), f.small_bold.as_ref(), Kind::Quiet, m.hover == Some(Zone::ProfCycleTimeout));
+    draw_input_box(c, p, f, dpi, x0 + 124, c1 + 70, x0 + 252, c1 + 96, &cfg.cycle_shortcut, "Optional", m.focus == Some(EditField::ProfCycle), false);
+    let rec_cyc_lbl = if m.capture_target == Some(CaptureTarget::ProfCycle) { "Press…" } else { "Record…" };
+    draw_button(c, p, dpi, x0 + 258, c1 + 70, x0 + 338, c1 + 96, rec_cyc_lbl, f.small_bold.as_ref(), if m.capture_target == Some(CaptureTarget::ProfCycle) { Kind::Primary } else { Kind::Quiet }, m.hover == Some(Zone::ProfRecordCycle));
+    c.text("Timeout", &rect(dpi, x0 + 352, c1 + 72, x0 + 410, c1 + 94), f.small_bold.as_ref(), p.text_primary, Align::Left);
+    draw_button(c, p, dpi, x0 + 414, c1 + 70, x0 + 494, c1 + 96, &format!("{} s ▾", cfg.timeout_secs), f.small_bold.as_ref(), Kind::Quiet, m.hover == Some(Zone::ProfCycleTimeout));
     let prov_summary = format!("Shared provider · {}", view.ai_polish.model);
-    c.text(&prov_summary, &rect(dpi, x0 + 450, c1 + 72, x0 + pw - 16, c1 + 94), f.small.as_ref(), p.text_secondary, Align::Left);
+    c.text(&prov_summary, &rect(dpi, x0 + 510, c1 + 72, x0 + pw - 16, c1 + 94), f.small.as_ref(), p.text_secondary, Align::Left);
 
     // Bottom split
     let lw = 348;
@@ -3205,7 +3357,9 @@ fn draw_profiles_subpane(m: &Model, c: &Canvas, p: &Palette, view: &View, sy: i3
         draw_input_box(c, p, f, dpi, rx + 130, mid + 106, rx + rw - 16, mid + 132, &prof.target, "English", m.focus == Some(EditField::ProfTarget), false);
 
         c.text("Direct shortcut", &rect(dpi, rx + 16, mid + 142, rx + 124, mid + 164), f.small_bold.as_ref(), p.text_primary, Align::Left);
-        draw_input_box(c, p, f, dpi, rx + 130, mid + 140, rx + rw - 94, mid + 166, &prof.shortcut, "Optional (e.g. Ctrl+Alt+I)", m.focus == Some(EditField::ProfShortcut), false);
+        draw_input_box(c, p, f, dpi, rx + 130, mid + 140, rx + rw - 178, mid + 166, &prof.shortcut, "Optional (e.g. Ctrl+Alt+I)", m.focus == Some(EditField::ProfShortcut), false);
+        let rec_dir_lbl = if m.capture_target == Some(CaptureTarget::ProfDirect) { "Press…" } else { "Record…" };
+        draw_button(c, p, dpi, rx + rw - 172, mid + 140, rx + rw - 92, mid + 166, rec_dir_lbl, f.small_bold.as_ref(), if m.capture_target == Some(CaptureTarget::ProfDirect) { Kind::Primary } else { Kind::Quiet }, m.hover == Some(Zone::ProfRecordDirect));
         draw_button(c, p, dpi, rx + rw - 86, mid + 140, rx + rw - 16, mid + 166, "Clear", f.small_bold.as_ref(), Kind::DangerGhost, m.hover == Some(Zone::ProfClearShortcut));
 
         c.text("Instruction", &rect(dpi, rx + 16, mid + 176, rx + 124, mid + 198), f.small_bold.as_ref(), p.text_primary, Align::Left);
@@ -3230,43 +3384,69 @@ fn draw_settings(m: &Model, c: &Canvas, p: &Palette, view: &View) {
     c.text("Settings", &rect(dpi, x0, y0, x0 + 260, y0 + 28), f.title.as_ref(), p.text_primary, Align::Left);
     draw_button(c, p, dpi, x0 + pw - 108, y0, x0 + pw, y0 + 28, "Quit Walkie", f.small_bold.as_ref(), Kind::DangerGhost, m.hover == Some(Zone::Quit));
 
-    // Card 1: Shortcut & Microphone (inline!)
-    let c1 = y0 + 38;
-    draw_surface_card(c, p, dpi, x0, c1, x0 + pw, c1 + 92);
-    c.text("SHORTCUT & MICROPHONE", &rect(dpi, x0 + 16, c1 + 12, x0 + 300, c1 + 28), f.overline.as_ref(), p.accent_text, Align::Left);
-    c.text("Hold-to-Talk", &rect(dpi, x0 + 16, c1 + 38, x0 + 120, c1 + 62), f.small_bold.as_ref(), p.text_primary, Align::Left);
+    // Card 1: Shortcut & Microphone (2-row layout matching macOS)
+    let c1 = y0 + 36;
+    draw_surface_card(c, p, dpi, x0, c1, x0 + pw, c1 + 122);
+    c.text("SHORTCUT & MICROPHONE", &rect(dpi, x0 + 16, c1 + 10, x0 + 300, c1 + 26), f.overline.as_ref(), p.accent_text, Align::Left);
+    c.text("Hold-to-Talk", &rect(dpi, x0 + 16, c1 + 34, x0 + 120, c1 + 58), f.small_bold.as_ref(), p.text_primary, Align::Left);
     let chord_val = if m.chord_loaded.is_some() { m.chord_draft.as_str() } else { view.chord.as_str() };
-    draw_input_box(c, p, f, dpi, x0 + 124, c1 + 36, x0 + 332, c1 + 64, chord_val, "Ctrl+Alt+D", m.focus == Some(EditField::SetChord), false);
-    draw_button(c, p, dpi, x0 + 340, c1 + 36, x0 + 454, c1 + 64, "Preset ▾", f.small_bold.as_ref(), Kind::Quiet, m.hover == Some(Zone::SetPresetCycle));
-    draw_button(c, p, dpi, x0 + 462, c1 + 36, x0 + 542, c1 + 64, "Apply", f.small_bold.as_ref(), Kind::Primary, m.hover == Some(Zone::SetApplyShortcut));
-    c.text("Microphone", &rect(dpi, x0 + 558, c1 + 38, x0 + 642, c1 + 62), f.small_bold.as_ref(), p.text_primary, Align::Left);
+    draw_input_box(c, p, f, dpi, x0 + 124, c1 + 32, x0 + pw - 266, c1 + 60, chord_val, "Ctrl+Alt+D", m.focus == Some(EditField::SetChord), false);
+    let recording_main = m.capture_target == Some(CaptureTarget::HoldToTalk);
+    let rec_lbl = if recording_main { "Press key… (Esc)" } else { "Record Shortcut…" };
+    draw_button(
+        c,
+        p,
+        dpi,
+        x0 + pw - 258,
+        c1 + 32,
+        x0 + pw - 108,
+        c1 + 60,
+        rec_lbl,
+        f.small_bold.as_ref(),
+        if recording_main { Kind::Primary } else { Kind::Quiet },
+        m.hover == Some(Zone::SetRecordShortcut),
+    );
+    draw_button(c, p, dpi, x0 + pw - 100, c1 + 32, x0 + pw - 16, c1 + 60, "Apply", f.small_bold.as_ref(), Kind::Primary, m.hover == Some(Zone::SetApplyShortcut));
+
+    c.text("Quick preset", &rect(dpi, x0 + 16, c1 + 70, x0 + 120, c1 + 94), f.small_bold.as_ref(), p.text_primary, Align::Left);
+    let preset_lbl = WIN_SHORTCUT_PRESETS
+        .iter()
+        .find(|(lbl, cfg)| lbl.eq_ignore_ascii_case(chord_val.trim()) || cfg.eq_ignore_ascii_case(chord_val.trim()))
+        .map(|(lbl, _)| format!("{lbl}  (cycle presets) ▾"))
+        .unwrap_or_else(|| String::from("Choose a preset shortcut… ▾"));
+    draw_button(c, p, dpi, x0 + 124, c1 + 68, x0 + 468, c1 + 96, &preset_lbl, f.small_bold.as_ref(), Kind::Quiet, m.hover == Some(Zone::SetPresetCycle));
+    c.text("Microphone", &rect(dpi, x0 + 484, c1 + 70, x0 + 572, c1 + 94), f.small_bold.as_ref(), p.text_primary, Align::Left);
     let mic_lbl = view.device.as_deref().unwrap_or("System Default");
-    let mic_btn_txt = format!("{} ▾", if mic_lbl.chars().count() > 22 { format!("{}…", mic_lbl.chars().take(21).collect::<String>()) } else { mic_lbl.to_owned() });
-    draw_button(c, p, dpi, x0 + 646, c1 + 36, x0 + pw - 16, c1 + 64, &mic_btn_txt, f.small_bold.as_ref(), Kind::Quiet, m.hover == Some(Zone::SetMicCycle));
-    let hint_txt = m.chord_hint.as_deref().unwrap_or("Click the shortcut box to type, cycle Preset ▾, then click Apply.");
-    c.text(hint_txt, &rect(dpi, x0 + 16, c1 + 70, x0 + pw - 16, c1 + 86), f.tiny.as_ref(), p.text_secondary, Align::Left);
+    let mic_btn_txt = format!("{} ▾", if mic_lbl.chars().count() > 28 { format!("{}…", mic_lbl.chars().take(27).collect::<String>()) } else { mic_lbl.to_owned() });
+    draw_button(c, p, dpi, x0 + 578, c1 + 68, x0 + pw - 16, c1 + 96, &mic_btn_txt, f.small_bold.as_ref(), Kind::Quiet, m.hover == Some(Zone::SetMicCycle));
+    let hint_txt = m
+        .chord_hint
+        .as_deref()
+        .unwrap_or("Click Record Shortcut, pick a preset (RightCtrl / PgDn / Mouse4), or type a chord and click Apply.");
+    let hint_col = if recording_main { p.accent_text } else { p.text_secondary };
+    c.text(hint_txt, &rect(dpi, x0 + 16, c1 + 100, x0 + pw - 16, c1 + 116), f.tiny.as_ref(), hint_col, Align::Left);
 
     // Card 2: Dictation & Delivery
-    let c2 = y0 + 140;
-    draw_surface_card(c, p, dpi, x0, c2, x0 + pw, c2 + 180);
-    c.round(&rect(dpi, x0 + 16, c2 + 68, x0 + pw - 16, c2 + 69), 0.0, Some(p.hairline), None);
-    c.round(&rect(dpi, x0 + 16, c2 + 102, x0 + pw - 16, c2 + 103), 0.0, Some(p.hairline), None);
-    c.round(&rect(dpi, x0 + 16, c2 + 136, x0 + pw - 16, c2 + 137), 0.0, Some(p.hairline), None);
-    c.text("DICTATION & DELIVERY", &rect(dpi, x0 + 16, c2 + 12, x0 + 300, c2 + 28), f.overline.as_ref(), p.accent_text, Align::Left);
-    c.text("Double-tap shortcut to latch Hands-Free mode (Esc cancels)", &rect(dpi, x0 + 16, c2 + 40, x0 + pw - 74, c2 + 62), f.body.as_ref(), p.text_primary, Align::Left);
-    draw_switch(c, p, dpi, x0 + pw - 58, c2 + 40, view.hands_free, m.hover == Some(Zone::HandsFree), true);
-    c.text("Play subtle sound cues on start / hands-free / finish / cancel", &rect(dpi, x0 + 16, c2 + 74, x0 + pw - 74, c2 + 96), f.body.as_ref(), p.text_primary, Align::Left);
-    draw_switch(c, p, dpi, x0 + pw - 58, c2 + 74, view.sound_cues, m.hover == Some(Zone::SoundCues), true);
-    c.text("Show live preview card while speaking", &rect(dpi, x0 + 16, c2 + 108, x0 + pw - 74, c2 + 130), f.body.as_ref(), p.text_primary, Align::Left);
-    draw_switch(c, p, dpi, x0 + pw - 58, c2 + 108, view.live, m.hover == Some(Zone::Live), true);
-    c.text("Text delivery", &rect(dpi, x0 + 16, c2 + 144, x0 + 220, c2 + 168), f.body_bold.as_ref(), p.text_primary, Align::Left);
+    let c2 = y0 + 168;
+    draw_surface_card(c, p, dpi, x0, c2, x0 + pw, c2 + 176);
+    c.round(&rect(dpi, x0 + 16, c2 + 66, x0 + pw - 16, c2 + 67), 0.0, Some(p.hairline), None);
+    c.round(&rect(dpi, x0 + 16, c2 + 100, x0 + pw - 16, c2 + 101), 0.0, Some(p.hairline), None);
+    c.round(&rect(dpi, x0 + 16, c2 + 134, x0 + pw - 16, c2 + 135), 0.0, Some(p.hairline), None);
+    c.text("DICTATION & DELIVERY", &rect(dpi, x0 + 16, c2 + 10, x0 + 300, c2 + 26), f.overline.as_ref(), p.accent_text, Align::Left);
+    c.text("Double-tap shortcut to latch Hands-Free mode (Esc cancels)", &rect(dpi, x0 + 16, c2 + 38, x0 + pw - 74, c2 + 60), f.body.as_ref(), p.text_primary, Align::Left);
+    draw_switch(c, p, dpi, x0 + pw - 58, c2 + 38, view.hands_free, m.hover == Some(Zone::HandsFree), true);
+    c.text("Play subtle sound cues on start / hands-free / finish / cancel", &rect(dpi, x0 + 16, c2 + 72, x0 + pw - 74, c2 + 94), f.body.as_ref(), p.text_primary, Align::Left);
+    draw_switch(c, p, dpi, x0 + pw - 58, c2 + 72, view.sound_cues, m.hover == Some(Zone::SoundCues), true);
+    c.text("Show live preview card while speaking", &rect(dpi, x0 + 16, c2 + 106, x0 + pw - 74, c2 + 128), f.body.as_ref(), p.text_primary, Align::Left);
+    draw_switch(c, p, dpi, x0 + pw - 58, c2 + 106, view.live, m.hover == Some(Zone::Live), true);
+    c.text("Text delivery", &rect(dpi, x0 + 16, c2 + 140, x0 + 220, c2 + 164), f.body_bold.as_ref(), p.text_primary, Align::Left);
     draw_segmented(
         c,
         p,
         f,
         dpi,
         x0 + pw - 336,
-        c2 + 142,
+        c2 + 138,
         320,
         28,
         &["Direct Type", "Clipboard Paste"],
@@ -3277,7 +3457,7 @@ fn draw_settings(m: &Model, c: &Canvas, p: &Palette, view: &View) {
     );
 
     // Card 3: Appearance, Active Tray Icon Color & Updates
-    let c3 = y0 + 330;
+    let c3 = y0 + 354;
     draw_surface_card(c, p, dpi, x0, c3, x0 + pw, c3 + 194);
     c.round(&rect(dpi, x0 + 16, c3 + 66, x0 + pw - 16, c3 + 67), 0.0, Some(p.hairline), None);
     c.round(&rect(dpi, x0 + 16, c3 + 106, x0 + pw - 16, c3 + 107), 0.0, Some(p.hairline), None);
