@@ -65,7 +65,8 @@ Grab the latest binaries from [**GitHub Releases**](https://github.com/Recoba86/
 
 Strictly **off by default**. Walkie's offline `Clean` engine already fixes Persian half-spaces (ZWNJ) and technical terms (`GitHub`, `Opus`, `PR`, …) locally with zero latency.
 
-- **Provider &amp; Polish (`AI & Translate → Provider & Polish`):** Configure any OpenAI-compatible HTTPS Base URL or local Ollama and verify with **Test Connection**. API keys are scoped per provider/destination in a `0600` file outside `config.json`. When AI Polish is active, the model handles English tech terms directly (built-in packs stay offline / 8 s fallback).
+- **Provider &amp; Polish (`AI & Translate → Provider & Polish`):** Configure any OpenAI-compatible HTTPS Base URL or local Ollama, set a custom Polish `Timeout (1–60 s)`, and verify with **Test Connection**. API keys are scoped per provider/destination in a `0600` file outside `config.json`. When AI Polish is active, the model handles English tech terms directly (built-in packs stay offline / fallback).
+- **AI Activity &amp; Latency (`AI & Translate → Activity`):** Track average latency, success rate, timeouts/errors, smart Polish timeout suggestions, and the last 100 AI requests (metadata only — no spoken text or API keys stored).
 - **Live Translation (`AI & Translate → Translation`):** Independent from ordinary polish. Enable profile switching and click **Save Profiles**, then press `Fn+B` (macOS) or `Ctrl+Alt+B` (Windows) to cycle `DICT`, `EN`, `PRO`, `DEV`, `AI`, `S`, or custom profiles (`C1`). Release, then hold your normal dictation key (`Fn`) — only text is sent (never audio), and only the translated output is typed.
 - **Safety &amp; Recovery:** `Esc` cancels insertion, protected/password fields never send or save history, and provider errors can be retried within 60 s via **Retry Translation** or copied from **History**.
 
@@ -95,7 +96,7 @@ Strictly **off by default**. Walkie's offline `Clean` engine already fixes Persi
 bash tools/fetch-models.sh
 MACOSX_DEPLOYMENT_TARGET=13.0 cargo build --release --bin Walkie
 cargo test --release --lib
-VERSION=v0.3.0 bash tools/bundle-macos.sh
+VERSION=v0.3.1 bash tools/bundle-macos.sh
 ```
 
 **Windows (x64):**

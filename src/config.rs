@@ -421,12 +421,13 @@ pub fn save_ai(
 
 fn save_ai_with(
     current: &mut Config,
-    next: AiPolishConfig,
+    mut next: AiPolishConfig,
     key: Option<&str>,
     clear: bool,
     mut write: impl FnMut(&Config) -> Result<(), String>,
     update_key: impl FnOnce(&AiPolishConfig, Option<&str>, bool) -> Result<(), String>,
 ) -> Result<(), String> {
+    next.timeout_secs = next.effective_timeout_secs();
     let key = key.map(str::trim).filter(|key| !key.is_empty());
     if current.translation.enabled && next.model.trim().is_empty() {
         return Err("Translation needs a model".into());

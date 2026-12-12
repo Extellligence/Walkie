@@ -1561,6 +1561,12 @@ unsafe fn read_ai_from_dialog(m: &Model) -> (AiPolishConfig, String, bool) {
         model: unsafe { read_edit_text(m.ai_model) }.trim().to_owned(),
         api_key_env: unsafe { read_edit_text(m.ai_env) }.trim().to_owned(),
         enhance_clean: checked(m.ai_clean),
+        timeout_secs: m
+            .base
+            .ai_polish
+            .as_ref()
+            .map(|p| p.effective_timeout_secs())
+            .unwrap_or(crate::ai_polish::DEFAULT_POLISH_TIMEOUT_SECS),
     };
     if let Some(previous) = &m.base.ai_polish {
         cfg.discard_inherited_env(previous);

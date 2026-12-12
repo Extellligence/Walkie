@@ -124,11 +124,9 @@ jobs:
             - Grant **Microphone** and **Accessibility** permissions from Walkie's first-run setup window.
 
           ### Highlights
-          - **Unified `AI & Translate` Tab & Live Translation Profiles (`Fn+B` / `Ctrl+Alt+B`):** Cycle seamlessly between ordinary dictation (`DICT`) and live translation profiles (`EN` Natural, `PRO` Professional, `DEV` Technical, `AI` Prompt, `S` Short, plus custom profiles `C1+`) with menu bar / tray badge indicators, configurable cycle order, direct profile shortcuts, **Test Sample**, and 60-second **Retry Translation** recovery.
-          - **Unified 6-Tab Walkie Signal UI & Inline Settings (macOS & Windows):** Consolidated Settings directly inside the main window on both macOS and Windows with no separate pop-out dialog, clickable macOS permissions status badge (`• Permissions needed ›`), auto-hiding permission buttons once granted, Light/Dark theme support, and bundled **Vazirmatn** typography.
-          - **Unified Teal Brand Icon & Dynamic Active Tray Color:** Matching Teal waveform + caret icon across macOS and Windows, with customizable active recording icon color (system accent by default, or custom palette in Settings).
-          - **Smarter AI Polish & Persian Technical Terms:** Expanded 8-second AI Polish budget with Latinization synced between `Smart Text` and `AI & Translate`; when AI Polish is active, the AI handles English technical terms directly while built-in packs remain offline / fallback.
-          - **Native RTL Live Preview Fix & Security Hardening:** Fixed Windows Uniscribe RTL bidirectional ordering (`SCRIPT_CONTROL` + `SCRIPT_STATE` + `SSA_RTL`) and macOS word-wrapping in the live preview card, scoped API credentials per destination (`0600` outside `config.json`), blocked history persistence for protected/secure fields, and hardened shortcut/profile editing state.
+          - **AI Activity Log &amp; Latency Stats (`AI & Translate → Activity`, macOS &amp; Windows):** Metadata-only history of your last 100 AI Polish, Translation, and Test requests (no spoken text or API keys stored) with average/max latency, success rate, timeout/error breakdown, one-click smart timeout recommendations, and clear log.
+          - **Configurable AI Polish Timeout (`1–60 s`):** Tune AI Polish timeout directly from `AI & Translate → Provider & Polish` (dedicated `Timeout (s)` + `Apply` on macOS, `− / +` stepper on Windows) so slower models don't silently fall back to offline `Clean` at 8 seconds.
+          - **Live Translation Profiles (`Fn+B` / `Ctrl+Alt+B`) &amp; Unified 6-Tab Studio UI:** Cycle between `DICT` and `EN`, `PRO`, `DEV`, `AI`, `S`, or custom profiles (`C1+`), unified inline Settings, clickable macOS permissions badge, unified Teal icon + customizable active tray color, bundled **Vazirmatn** typography, and native RTL live preview on both macOS and Windows.
 
           Checksums are included in `SHA256SUMS.txt`.
           EOF

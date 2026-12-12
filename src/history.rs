@@ -509,6 +509,15 @@ pub fn format_hhmm(ts: i64) -> String {
     format!("{h:02}:{m:02}")
 }
 
+/// Format a Unix timestamp as `HH:MM:SS` in local time for AI Activity rows.
+pub fn format_hhmmss(ts: i64) -> String {
+    let local = ts.saturating_add(local_utc_offset_s()).rem_euclid(86_400);
+    let h = local / 3600;
+    let m = (local % 3600) / 60;
+    let s = local % 60;
+    format!("{h:02}:{m:02}:{s:02}")
+}
+
 /// Compute last-7-local-days stats. `day_index` 0..=6 maps oldest -> today.
 pub fn compute_weekly_stats(
     entries: &[HistoryEntry],

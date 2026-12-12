@@ -1299,6 +1299,10 @@ fn run_core_loop(
                         let _ = worker.send(Event::AiTested(res));
                     });
                 }
+                Cmd::ClearAiActivity => {
+                    ai_polish::clear_activity();
+                    publish(&pools, &app, "Ready", "AI request activity cleared", detector.is_some());
+                }
                 Cmd::CheckUpdates => {
                     app.update_status = Some(String::from("Checking GitHub Releases…"));
                     publish(&pools, &app, "Ready", "Checking for updates…", detector.is_some());
@@ -1492,6 +1496,7 @@ fn publish(pools: &Pools, app: &CoreApp, status: &str, detail: &str, detecting: 
         })
         .collect();
     let devices = app.devices.clone();
+    let (ai_activity, ai_activity_stats) = ai_polish::activity_snapshot();
     let view = View {
         status: status.to_owned(),
         detail: detail.to_owned(),
@@ -1519,6 +1524,8 @@ fn publish(pools: &Pools, app: &CoreApp, status: &str, detail: &str, detecting: 
         ai_polish: app.cfg.ai_polish.clone(),
         ai_has_saved_key: crate::secret::has_ai_api_key(&app.cfg.ai_polish),
         ai_test_status: app.ai_test_status.clone(),
+        ai_activity,
+        ai_activity_stats,
         lang_mode: app.cfg.lang_mode.clone(),
         theme: app.cfg.theme,
         active_icon_color: app.cfg.active_icon_color.clone(),

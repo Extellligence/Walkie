@@ -38,7 +38,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WNDCLASSW, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_POPUP,
 };
 
-use crate::ai_polish::{AiPolishConfig, AiProvider};
+use crate::ai_polish::{
+    self, AiActivityEntry, AiActivityStats, AiPolishConfig, AiProvider, AiRequestStatus,
+    MAX_POLISH_TIMEOUT_SECS, MIN_POLISH_TIMEOUT_SECS, format_duration_ms, step_timeout_secs,
+};
 use crate::app::{Cmd, Event, SmartRule};
 use crate::config::{self, DeliveryMode, ThemeMode};
 use crate::history::{self, HistoryEntry, WeeklyStats};
@@ -217,6 +220,8 @@ pub struct View {
     pub translation_enabled: bool,
     pub ai_has_saved_key: bool,
     pub ai_test_status: Option<String>,
+    pub ai_activity: Vec<AiActivityEntry>,
+    pub ai_activity_stats: AiActivityStats,
     pub update_status: Option<String>,
 }
 
@@ -266,6 +271,8 @@ impl Default for View {
             translation_enabled: false,
             ai_has_saved_key: false,
             ai_test_status: None,
+            ai_activity: Vec::new(),
+            ai_activity_stats: AiActivityStats::default(),
             update_status: None,
         }
     }
@@ -544,12 +551,16 @@ enum Zone {
     AddRule(SmartRule),
     RemoveVocab(usize),
     RemoveSnippet(usize),
-    // AI & Translate (2 subtabs: Provider & Polish | Translation)
+    // AI & Translate (3 subtabs: Provider & Polish | Translation | Activity)
     AiSubtab(usize),
     AiConfigure,
     AiTest,
     AiToggle,
     AiEnhanceClean,
+    AiTimeoutDown,
+    AiTimeoutUp,
+    AiActivityApplySuggested,
+    AiActivityClear,
     // Profiles (inline)
     ProfEnable,
     ProfRemember,
@@ -603,6 +614,7 @@ struct Model {
     scroll_langs: i32,
     scroll_vocab: i32,
     scroll_snippets: i32,
+    scroll_ai_activity: i32,
     hover: Option<Zone>,
     pressed: Option<Zone>,
     tracking: bool,
@@ -723,6 +735,11 @@ fn max_scroll_for(m: &Model, view: &View) -> i32 {
         Page::Smart if m.smart_subtab == 2 => {
             let content = view.snippets.len() as i32 * 44;
             let viewport = (CONTENT_Y + CONTENT_H) - (CONTENT_Y + 84);
+            (content - viewport).max(0)
+        }
+        Page::Ai if m.ai_subtab == 2 => {
+            let content = view.ai_activity.len() as i32 * 54;
+            let viewport = (CONTENT_Y + CONTENT_H) - (CONTENT_Y + 198);
             (content - viewport).max(0)
         }
         _ => 0,
@@ -891,16 +908,27 @@ fn zones(m: &Model, view: &View) -> Vec<(Zone, RECT)> {
             }
         }
         Page::Ai => {
-            for i in 0..2 {
-                out.push((Zone::AiSubtab(i), seg_item_rect(dpi, x0 + 212, y0, 296, 30, 2, i)));
+            for i in 0..3 {
+                out.push((Zone::AiSubtab(i), seg_item_rect(dpi, x0 + 204, y0, 378, 30, 3, i)));
             }
             let sy = y0 + 38;
             if m.ai_subtab == 0 {
                 out.push((Zone::AiConfigure, rect(dpi, x0 + 16, sy + 256, x0 + 228, sy + 288)));
                 out.push((Zone::AiTest, rect(dpi, x0 + 238, sy + 256, x0 + 392, sy + 288)));
-                out.push((Zone::AiToggle, rect(dpi, x0 + pw - 58, sy + 354, x0 + pw - 16, sy + 376)));
-                out.push((Zone::AiEnhanceClean, rect(dpi, x0 + pw - 58, sy + 386, x0 + pw - 16, sy + 408)));
-                out.push((Zone::Latinize, rect(dpi, x0 + pw - 58, sy + 418, x0 + pw - 16, sy + 440)));
+                out.push((Zone::AiTimeoutDown, rect(dpi, x0 + pw - 122, sy + 324, x0 + pw - 96, sy + 348)));
+                out.push((Zone::AiTimeoutUp, rect(dpi, x0 + pw - 42, sy + 324, x0 + pw - 16, sy + 348)));
+                out.push((Zone::AiToggle, rect(dpi, x0 + pw - 58, sy + 356, x0 + pw - 16, sy + 378)));
+                out.push((Zone::AiEnhanceClean, rect(dpi, x0 + pw - 58, sy + 388, x0 + pw - 16, sy + 410)));
+                out.push((Zone::Latinize, rect(dpi, x0 + pw - 58, sy + 420, x0 + pw - 16, sy + 442)));
+            } else if m.ai_subtab == 2 {
+                if let Some(rec) = view.ai_activity_stats.recommended_timeout_secs
+                    && rec > view.ai_polish.effective_timeout_secs()
+                {
+                    out.push((Zone::AiActivityApplySuggested, rect(dpi, x0 + pw - 254, sy, x0 + pw - 112, sy + 26)));
+                }
+                if !view.ai_activity.is_empty() {
+                    out.push((Zone::AiActivityClear, rect(dpi, x0 + pw - 102, sy, x0 + pw, sy + 26)));
+                }
             } else {
                 out.push((Zone::ProfTest, rect(dpi, x0 + pw - 264, sy, x0 + pw - 140, sy + 28)));
                 out.push((Zone::ProfSave, rect(dpi, x0 + pw - 130, sy, x0 + pw, sy + 28)));
@@ -1088,6 +1116,7 @@ fn run(tx: Sender<Event>, start_hidden: bool, ready: Sender<Result<isize, String
             scroll_langs: 0,
             scroll_vocab: 0,
             scroll_snippets: 0,
+            scroll_ai_activity: 0,
             hover: None,
             pressed: None,
             tracking: false,
@@ -1173,6 +1202,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     Page::Smart if m.smart_subtab == 1 => m.scroll_vocab = m.scroll_vocab.clamp(0, limit),
                     Page::Smart if m.smart_subtab == 2 => {
                         m.scroll_snippets = m.scroll_snippets.clamp(0, limit);
+                    }
+                    Page::Ai if m.ai_subtab == 2 => {
+                        m.scroll_ai_activity = m.scroll_ai_activity.clamp(0, limit);
                     }
                     _ => {}
                 }
@@ -1298,7 +1330,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 let m = unsafe { &mut *raw };
                 m.page = Page::from_index(wparam);
                 if m.page == Page::Ai {
-                    m.ai_subtab = (lparam as usize).min(1);
+                    m.ai_subtab = (lparam as usize).min(2);
                 }
                 m.focus = None;
                 let view = lock_view();
@@ -1452,6 +1484,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         Page::Languages => Some(&mut m.scroll_langs),
                         Page::Smart if m.smart_subtab == 1 => Some(&mut m.scroll_vocab),
                         Page::Smart if m.smart_subtab == 2 => Some(&mut m.scroll_snippets),
+                        Page::Ai if m.ai_subtab == 2 => Some(&mut m.scroll_ai_activity),
                         _ => None,
                     };
                     if let Some(cur) = slot {
@@ -1601,9 +1634,17 @@ fn act(m: &mut Model, zone: Zone) -> bool {
             m.ai_subtab = 0;
         }
         Zone::AiSubtab(idx) => {
-            m.ai_subtab = idx.min(1);
-            let view = lock_view();
-            sync_model_from_view(m, &view);
+            m.ai_subtab = idx.min(2);
+            if m.ai_subtab == 2 {
+                let (entries, stats) = ai_polish::activity_snapshot();
+                let mut view = lock_view();
+                view.ai_activity = entries;
+                view.ai_activity_stats = stats;
+                sync_model_from_view(m, &view);
+            } else {
+                let view = lock_view();
+                sync_model_from_view(m, &view);
+            }
         }
         Zone::OpenSettingsDlg => {
             m.page = Page::Settings;
@@ -1722,6 +1763,33 @@ fn act(m: &mut Model, zone: Zone) -> bool {
                 clear_api_key: false,
             });
         }
+        Zone::AiTimeoutDown | Zone::AiTimeoutUp => {
+            let mut ai = lock_view().ai_polish.clone();
+            let cur = ai.effective_timeout_secs();
+            let next = step_timeout_secs(cur, matches!(zone, Zone::AiTimeoutUp));
+            if next != cur {
+                ai.timeout_secs = next;
+                send(Cmd::SaveAiPolish {
+                    config: Box::new(ai),
+                    api_key_update: None,
+                    clear_api_key: false,
+                });
+            }
+        }
+        Zone::AiActivityApplySuggested => {
+            let view = lock_view();
+            if let Some(rec) = view.ai_activity_stats.recommended_timeout_secs {
+                let mut ai = view.ai_polish.clone();
+                ai.timeout_secs = rec.clamp(MIN_POLISH_TIMEOUT_SECS, MAX_POLISH_TIMEOUT_SECS);
+                drop(view);
+                send(Cmd::SaveAiPolish {
+                    config: Box::new(ai),
+                    api_key_update: None,
+                    clear_api_key: false,
+                });
+            }
+        }
+        Zone::AiActivityClear => send(Cmd::ClearAiActivity),
         Zone::AiTest => {
             let ai = lock_view().ai_polish.clone();
             send(Cmd::TestAiPolish { config: Box::new(ai), draft_api_key: None });
@@ -2678,18 +2746,18 @@ fn draw_ai(m: &Model, c: &Canvas, p: &Palette, view: &View) {
     let pw = CONTENT_W;
     let ai = &view.ai_polish;
 
-    c.text("AI & Translate", &rect(dpi, x0, y0, x0 + 204, y0 + 28), f.title.as_ref(), p.text_primary, Align::Left);
+    c.text("AI & Translate", &rect(dpi, x0, y0, x0 + 196, y0 + 28), f.title.as_ref(), p.text_primary, Align::Left);
     draw_segmented(
         c,
         p,
         f,
         dpi,
-        x0 + 212,
+        x0 + 204,
         y0,
-        296,
+        378,
         30,
-        &["Provider & Polish", "Translation"],
-        m.ai_subtab.min(1),
+        &["Provider & Polish", "Translation", "Activity"],
+        m.ai_subtab.min(2),
     );
     if ai.enabled || view.translation_enabled {
         let lbl = match ai.provider {
@@ -2704,6 +2772,10 @@ fn draw_ai(m: &Model, c: &Canvas, p: &Palette, view: &View) {
     let sy = y0 + 38;
     if m.ai_subtab == 1 {
         draw_profiles_subpane(m, c, p, view, sy);
+        return;
+    }
+    if m.ai_subtab == 2 {
+        draw_ai_activity_subpane(m, c, p, view, sy);
         return;
     }
 
@@ -2766,21 +2838,152 @@ fn draw_ai(m: &Model, c: &Canvas, p: &Palette, view: &View) {
 
     // Card 2: Dictation Polish (same language) & Privacy
     draw_surface_card(c, p, dpi, x0, sy + 318, x0 + pw, sy + 522);
-    c.round(&rect(dpi, x0 + 16, sy + 450, x0 + pw - 16, sy + 451), 0.0, Some(p.hairline), None);
-    c.text("DICTATION POLISH (SAME LANGUAGE · DICT MODE)", &rect(dpi, x0 + 16, sy + 330, x0 + 400, sy + 346), f.overline.as_ref(), p.accent_text, Align::Left);
-    c.text("Enable optional AI Polish on ordinary dictation (8 s cap, automatic offline Clean fallback)", &rect(dpi, x0 + 16, sy + 354, x0 + pw - 74, sy + 376), f.body.as_ref(), p.text_primary, Align::Left);
-    draw_switch(c, p, dpi, x0 + pw - 58, sy + 354, ai.enabled, m.hover == Some(Zone::AiToggle), true);
-    c.text("Also enhance Clean style with AI (otherwise only Formal calls AI)", &rect(dpi, x0 + 16, sy + 386, x0 + pw - 74, sy + 408), f.body.as_ref(), p.text_primary, Align::Left);
-    draw_switch(c, p, dpi, x0 + pw - 58, sy + 386, ai.enhance_clean, m.hover == Some(Zone::AiEnhanceClean), true);
-    c.text("Write English technical terms & proper nouns in Latin script (synced with Smart Text)", &rect(dpi, x0 + 16, sy + 418, x0 + pw - 74, sy + 440), f.body.as_ref(), p.text_primary, Align::Left);
-    draw_switch(c, p, dpi, x0 + pw - 58, sy + 418, view.latinize_english_terms, m.hover == Some(Zone::Latinize), true);
+    c.round(&rect(dpi, x0 + 16, sy + 452, x0 + pw - 16, sy + 453), 0.0, Some(p.hairline), None);
+    c.text("DICTATION POLISH (SAME LANGUAGE · DICT MODE)", &rect(dpi, x0 + 16, sy + 328, x0 + 400, sy + 344), f.overline.as_ref(), p.accent_text, Align::Left);
+    c.text("Timeout", &rect(dpi, x0 + pw - 190, sy + 326, x0 + pw - 128, sy + 346), f.small_bold.as_ref(), p.text_secondary, Align::Right);
+    draw_button(c, p, dpi, x0 + pw - 122, sy + 324, x0 + pw - 96, sy + 348, "−", f.small_bold.as_ref(), Kind::Quiet, m.hover == Some(Zone::AiTimeoutDown));
+    let to_lbl = format!("{} s", ai.effective_timeout_secs());
+    c.text(&to_lbl, &rect(dpi, x0 + pw - 96, sy + 324, x0 + pw - 42, sy + 348), f.small_bold.as_ref(), p.text_primary, Align::Center);
+    draw_button(c, p, dpi, x0 + pw - 42, sy + 324, x0 + pw - 16, sy + 348, "+", f.small_bold.as_ref(), Kind::Quiet, m.hover == Some(Zone::AiTimeoutUp));
+    c.text("Enable optional AI Polish on ordinary dictation (automatic offline Clean fallback on timeout)", &rect(dpi, x0 + 16, sy + 356, x0 + pw - 74, sy + 378), f.body.as_ref(), p.text_primary, Align::Left);
+    draw_switch(c, p, dpi, x0 + pw - 58, sy + 356, ai.enabled, m.hover == Some(Zone::AiToggle), true);
+    c.text("Also enhance Clean style with AI (otherwise only Formal calls AI)", &rect(dpi, x0 + 16, sy + 388, x0 + pw - 74, sy + 410), f.body.as_ref(), p.text_primary, Align::Left);
+    draw_switch(c, p, dpi, x0 + pw - 58, sy + 388, ai.enhance_clean, m.hover == Some(Zone::AiEnhanceClean), true);
+    c.text("Write English technical terms & proper nouns in Latin script (synced with Smart Text)", &rect(dpi, x0 + 16, sy + 420, x0 + pw - 74, sy + 442), f.body.as_ref(), p.text_primary, Align::Left);
+    draw_switch(c, p, dpi, x0 + pw - 58, sy + 420, view.latinize_english_terms, m.hover == Some(Zone::Latinize), true);
     c.text_wrap(
         "Polish and Translation share this saved provider, with separate switches and timeouts. Only text is sent; API keys stay in Windows Credential Manager, never in config.json.",
-        &rect(dpi, x0 + 16, sy + 460, x0 + pw - 16, sy + 512),
+        &rect(dpi, x0 + 16, sy + 462, x0 + pw - 16, sy + 514),
         f.small.as_ref(),
         p.text_secondary,
         Align::Left,
     );
+}
+
+fn draw_ai_activity_subpane(m: &Model, c: &Canvas, p: &Palette, view: &View, sy: i32) {
+    let dpi = m.dpi;
+    let f = &m.fonts;
+    let x0 = PAD_X;
+    let pw = CONTENT_W;
+    let st = &view.ai_activity_stats;
+    let cur_to = view.ai_polish.effective_timeout_secs();
+
+    c.text(
+        "Latency & status of recent AI Polish, Translation, and Test calls (metadata only — no spoken text or keys stored).",
+        &rect(dpi, x0, sy + 4, x0 + pw - 266, sy + 22),
+        f.small.as_ref(),
+        p.text_secondary,
+        Align::Left,
+    );
+    if let Some(rec) = st.recommended_timeout_secs
+        && rec > cur_to
+    {
+        let lbl = format!("Set Polish to {rec} s");
+        draw_button(c, p, dpi, x0 + pw - 254, sy, x0 + pw - 112, sy + 26, &lbl, f.small_bold.as_ref(), Kind::Quiet, m.hover == Some(Zone::AiActivityApplySuggested));
+    }
+    if !view.ai_activity.is_empty() {
+        draw_button(c, p, dpi, x0 + pw - 102, sy, x0 + pw, sy + 26, "Clear Log", f.small_bold.as_ref(), Kind::DangerGhost, m.hover == Some(Zone::AiActivityClear));
+    }
+
+    let kpi_w = (pw - 36) / 4;
+    let kpi_y = sy + 34;
+    let kpi_h = 78;
+
+    let (avg_v, avg_s) = match st.avg_ok_ms {
+        Some(ms) => (
+            format_duration_ms(ms),
+            st.max_ok_ms
+                .map(|mx| format!("Max {}", format_duration_ms(mx)))
+                .unwrap_or_default(),
+        ),
+        None => (String::from("—"), String::from("No successful calls yet")),
+    };
+    let completed = st.ok + st.timeouts + st.errors;
+    let (rate_v, rate_s, rate_c) = if completed > 0 {
+        let pct = (st.ok * 100) / completed;
+        let col = if pct >= 85 { p.ready_text } else if pct >= 50 { p.warn_text } else { p.danger };
+        let sub = if st.cancelled > 0 {
+            format!("{} / {} ok · {} cancelled", st.ok, completed, st.cancelled)
+        } else {
+            format!("{} / {} succeeded", st.ok, completed)
+        };
+        (format!("{pct}%"), sub, col)
+    } else {
+        (String::from("—"), String::from("No completed requests yet"), p.text_primary)
+    };
+    let fails = st.timeouts + st.errors;
+    let fail_c = if fails == 0 { p.ready_text } else if st.errors > 0 { p.danger } else { p.warn_text };
+    let fail_s = format!("{} timeout · {} error", st.timeouts, st.errors);
+    let (to_s, to_sc) = match st.recommended_timeout_secs {
+        Some(rec) if rec > cur_to => (format!("Suggested: {rec} s (raise)"), p.warn_text),
+        Some(rec) => (format!("Within budget (rec. {rec} s)"), p.ready_text),
+        None => (String::from("Adjustable in Provider & Polish"), p.text_secondary),
+    };
+
+    let cards = [
+        ("AVG LATENCY", avg_v, p.text_primary, avg_s, p.text_secondary),
+        ("SUCCESS RATE", rate_v, rate_c, rate_s, p.text_secondary),
+        ("TIMEOUTS & ERRORS", fails.to_string(), fail_c, fail_s, p.text_secondary),
+        ("POLISH TIMEOUT", format!("{cur_to} s"), p.text_primary, to_s, to_sc),
+    ];
+    for (i, (title, val, vc, sub, sc)) in cards.iter().enumerate() {
+        let cx = x0 + (i as i32) * (kpi_w + 12);
+        draw_surface_card(c, p, dpi, cx, kpi_y, cx + kpi_w, kpi_y + kpi_h);
+        c.text(title, &rect(dpi, cx + 14, kpi_y + 10, cx + kpi_w - 14, kpi_y + 24), f.overline.as_ref(), p.text_secondary, Align::Left);
+        c.text(val, &rect(dpi, cx + 14, kpi_y + 26, cx + kpi_w - 14, kpi_y + 52), f.title.as_ref(), *vc, Align::Left);
+        c.text(sub, &rect(dpi, cx + 14, kpi_y + 55, cx + kpi_w - 14, kpi_y + 72), f.small.as_ref(), *sc, Align::Left);
+    }
+
+    let list_card_top = sy + 124;
+    let list_bot = CONTENT_Y + CONTENT_H;
+    draw_surface_card(c, p, dpi, x0, list_card_top, x0 + pw, list_bot);
+    c.text("RECENT AI REQUESTS (NEWEST FIRST)", &rect(dpi, x0 + 16, list_card_top + 10, x0 + 380, list_card_top + 26), f.overline.as_ref(), p.accent_text, Align::Left);
+    c.text("DURATION · LIMIT", &rect(dpi, x0 + pw - 210, list_card_top + 10, x0 + pw - 16, list_card_top + 26), f.overline.as_ref(), p.text_secondary, Align::Right);
+    c.round(&rect(dpi, x0 + 16, list_card_top + 34, x0 + pw - 16, list_card_top + 35), 0.0, Some(p.hairline), None);
+
+    let list_top = list_card_top + 36;
+    if view.ai_activity.is_empty() {
+        c.text(
+            "No AI requests recorded yet. Dictate with AI Polish or Translation enabled, or click Test Connection.",
+            &rect(dpi, x0 + 16, list_top + 14, x0 + pw - 16, list_top + 42),
+            f.small.as_ref(),
+            p.text_secondary,
+            Align::Left,
+        );
+    } else {
+        let saved = c.clip(&rect(dpi, x0, list_top, x0 + pw, list_bot));
+        for (i, entry) in view.ai_activity.iter().enumerate() {
+            let ry = list_top - m.scroll_ai_activity + (i as i32) * 54;
+            if ry + 54 <= list_top || ry >= list_bot {
+                continue;
+            }
+            if i > 0 {
+                c.round(&rect(dpi, x0 + 16, ry, x0 + pw - 16, ry + 1), 0.0, Some(p.hairline), None);
+            }
+            let (badge_txt, badge_col) = match entry.status {
+                AiRequestStatus::Ok => ("● OK", p.ready_text),
+                AiRequestStatus::Timeout => ("● Timeout", p.warn_text),
+                AiRequestStatus::Error => ("● Error", p.danger),
+                AiRequestStatus::Cancelled => ("● Cancelled", p.text_secondary),
+            };
+            c.text(badge_txt, &rect(dpi, x0 + 16, ry + 8, x0 + 106, ry + 26), f.small_bold.as_ref(), badge_col, Align::Left);
+            let title = format!("{} · {}   ·   {}", entry.kind.label(), entry.label, history::format_hhmmss(entry.ts));
+            c.text(&title, &rect(dpi, x0 + 110, ry + 7, x0 + pw - 170, ry + 26), f.body_bold.as_ref(), p.text_primary, Align::Left);
+            let dur_txt = format!("{} / {} s", format_duration_ms(entry.duration_ms), entry.timeout_secs);
+            let dur_col = if entry.status == AiRequestStatus::Ok { p.text_primary } else { badge_col };
+            c.text(&dur_txt, &rect(dpi, x0 + pw - 166, ry + 7, x0 + pw - 16, ry + 26), f.body_bold.as_ref(), dur_col, Align::Right);
+            let sub = if entry.detail.is_empty() {
+                if entry.model.is_empty() { String::from("Completed") } else { entry.model.clone() }
+            } else if entry.model.is_empty() {
+                entry.detail.clone()
+            } else {
+                format!("{}  ·  {}", entry.model, entry.detail)
+            };
+            let sub_col = if entry.status == AiRequestStatus::Ok { p.text_secondary } else { badge_col };
+            c.text(&sub, &rect(dpi, x0 + 16, ry + 29, x0 + pw - 16, ry + 48), f.small.as_ref(), sub_col, Align::Left);
+        }
+        c.unclip(saved);
+    }
 }
 
 fn draw_languages(m: &Model, c: &Canvas, p: &Palette, view: &View) {

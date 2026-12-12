@@ -6,7 +6,7 @@
 
 use std::time::Instant;
 
-use crate::ai_polish::AiPolishConfig;
+use crate::ai_polish::{AiActivityEntry, AiActivityStats, AiPolishConfig};
 use crate::config::{DeliveryMode, ThemeMode};
 use crate::history::{HistoryEntry, WeeklyStats};
 use crate::polish::{AppCategory, SnippetRule, StyleMap, VocabRule, WritingStyle};
@@ -150,6 +150,7 @@ pub enum Cmd {
         /// Optional unsaved draft API key to test before saving.
         draft_api_key: Option<String>,
     },
+    ClearAiActivity,
     CheckUpdates,
 }
 
@@ -196,6 +197,8 @@ pub struct View {
     pub translation_enabled: bool,
     pub ai_has_saved_key: bool,
     pub ai_test_status: Option<String>,
+    pub ai_activity: Vec<AiActivityEntry>,
+    pub ai_activity_stats: AiActivityStats,
     pub lang_mode: String,
     pub theme: ThemeMode,
     pub active_icon_color: String,

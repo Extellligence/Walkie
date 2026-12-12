@@ -1150,6 +1150,10 @@ fn run() -> Result<(), String> {
                         let _ = worker.send(Event::AiTested(res));
                     });
                 }
+                Cmd::ClearAiActivity => {
+                    ai_polish::clear_activity();
+                    publish_app(&pools, &app, "Ready", "AI request activity cleared", detector.is_some());
+                }
                 Cmd::CheckUpdates => {
                     let worker = app.tx.clone();
                     let _ = thread::Builder::new().name(String::from("walkie-update")).spawn(move || {
@@ -1245,6 +1249,7 @@ fn publish_app(pools: &Pools, app: &App, status: &str, detail: &str, detecting: 
     let ai_polish = app.cfg.ai_polish.clone();
     let ai_has_saved_key = walkie::secret::has_ai_api_key(&ai_polish);
     let ai_test_status = app.ai_test_status.clone();
+    let (ai_activity, ai_activity_stats) = ai_polish::activity_snapshot();
     let update_status = app.update_status.clone();
     publish(pools, &app.cfg, status, detail, detecting, app.download_progress.clone());
     home::update(move |v| {
@@ -1273,6 +1278,8 @@ fn publish_app(pools: &Pools, app: &App, status: &str, detail: &str, detecting: 
         v.translation_enabled = translation_enabled;
         v.ai_has_saved_key = ai_has_saved_key;
         v.ai_test_status = ai_test_status;
+        v.ai_activity = ai_activity;
+        v.ai_activity_stats = ai_activity_stats;
         v.update_status = update_status;
     });
 }

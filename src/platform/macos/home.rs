@@ -35,7 +35,10 @@ use objc2_foundation::{
     NSAttributedString, NSDictionary, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString,
 };
 
-use crate::ai_polish::{AI_PRESETS, AiPolishConfig, AiProvider};
+use crate::ai_polish::{
+    self, AI_PRESETS, AiPolishConfig, AiProvider, AiRequestStatus, MAX_POLISH_TIMEOUT_SECS,
+    MIN_POLISH_TIMEOUT_SECS, format_duration_ms, parse_timeout_secs,
+};
 use crate::app::{Cmd, Event, SmartRule, View};
 use crate::config::{self, DeliveryMode, ThemeMode};
 use crate::history::{self, HistoryEntry, WeeklyStats};
@@ -805,7 +808,10 @@ enum PillAction {
     AiPreset(usize),
     TestAi,
     SaveAi,
+    ApplyAiTimeout,
     ClearAiKey,
+    ClearAiActivity,
+    ApplySuggestedAiTimeout,
     AddVocab,
     RemoveVocab(usize),
     AddSnippet,
@@ -1765,6 +1771,7 @@ struct HomeTargetIvars {
     filtered_history: RefCell<Vec<HistoryEntry>>,
     history_row_views: RefCell<Vec<Retained<HistoryRowView>>>,
     ai_fields_loaded: Cell<bool>,
+    ai_timeout_loaded: Cell<Option<u64>>,
     // Inline Profiles state
     prof_draft: RefCell<Option<TranslationConfig>>,
     prof_index: Cell<usize>,
@@ -1930,6 +1937,7 @@ impl HomeTarget {
             filtered_history: RefCell::new(Vec::new()),
             history_row_views: RefCell::new(Vec::new()),
             ai_fields_loaded: Cell::new(false),
+            ai_timeout_loaded: Cell::new(None),
             prof_draft: RefCell::new(None),
             prof_index: Cell::new(0),
             prof_dirty: Cell::new(false),
@@ -2008,7 +2016,15 @@ fn dispatch_pill_action(action: PillAction) {
                 }
             }
             PillAction::TestAi => {
-                let cfg = read_ai_form(s);
+                let cfg = match read_ai_form(s) {
+                    Ok(cfg) => cfg,
+                    Err(err) => {
+                        let p = palette(is_dark_view(&s.console_card));
+                        s.ai_test_lbl.setStringValue(&NSString::from_str(&format!("✕ {err}")));
+                        s.ai_test_lbl.setTextColor(Some(&p.danger));
+                        return;
+                    }
+                };
                 let draft = s.ai_key_field.stringValue().to_string();
                 let draft_api_key = if draft.trim().is_empty() { None } else { Some(draft) };
                 let _ = tx.send(Event::Cmd(Cmd::TestAiPolish {
@@ -2017,7 +2033,15 @@ fn dispatch_pill_action(action: PillAction) {
                 }));
             }
             PillAction::SaveAi => {
-                let cfg = read_ai_form(s);
+                let cfg = match read_ai_form(s) {
+                    Ok(cfg) => cfg,
+                    Err(err) => {
+                        let p = palette(is_dark_view(&s.console_card));
+                        s.ai_test_lbl.setStringValue(&NSString::from_str(&format!("✕ {err}")));
+                        s.ai_test_lbl.setTextColor(Some(&p.danger));
+                        return;
+                    }
+                };
                 let draft = s.ai_key_field.stringValue().to_string();
                 let api_key_update = if draft.trim().is_empty() {
                     None
@@ -2031,6 +2055,26 @@ fn dispatch_pill_action(action: PillAction) {
                     clear_api_key: false,
                 }));
             }
+            PillAction::ApplyAiTimeout => {
+                let raw = s.ai_timeout_field.stringValue().to_string();
+                match parse_timeout_secs(&raw) {
+                    Ok(secs) => {
+                        let mut cfg = LAST_VIEW.with(|view| view.borrow().ai_polish.clone());
+                        cfg.timeout_secs = secs;
+                        s.ai_timeout_field.setStringValue(&NSString::from_str(&secs.to_string()));
+                        let _ = tx.send(Event::Cmd(Cmd::SaveAiPolish {
+                            config: Box::new(cfg),
+                            api_key_update: None,
+                            clear_api_key: false,
+                        }));
+                    }
+                    Err(err) => {
+                        let p = palette(is_dark_view(&s.console_card));
+                        s.ai_test_lbl.setStringValue(&NSString::from_str(&format!("✕ {err}")));
+                        s.ai_test_lbl.setTextColor(Some(&p.danger));
+                    }
+                }
+            }
             PillAction::ClearAiKey => {
                 s.ai_key_field.setStringValue(&NSString::from_str(""));
                 let cfg = LAST_VIEW.with(|view| view.borrow().ai_polish.clone());
@@ -2039,6 +2083,21 @@ fn dispatch_pill_action(action: PillAction) {
                     api_key_update: None,
                     clear_api_key: true,
                 }));
+            }
+            PillAction::ClearAiActivity => {
+                let _ = tx.send(Event::Cmd(Cmd::ClearAiActivity));
+            }
+            PillAction::ApplySuggestedAiTimeout => {
+                let suggested = LAST_VIEW.with(|v| v.borrow().ai_activity_stats.recommended_timeout_secs);
+                if let Some(secs) = suggested {
+                    let mut cfg = LAST_VIEW.with(|v| v.borrow().ai_polish.clone());
+                    cfg.timeout_secs = secs.clamp(MIN_POLISH_TIMEOUT_SECS, MAX_POLISH_TIMEOUT_SECS);
+                    let _ = tx.send(Event::Cmd(Cmd::SaveAiPolish {
+                        config: Box::new(cfg),
+                        api_key_update: None,
+                        clear_api_key: false,
+                    }));
+                }
             }
             PillAction::AddVocab => {
                 let from = s.vocab_from_field.stringValue().to_string();
@@ -2258,7 +2317,7 @@ fn dispatch_switch_action(action: SwitchAction, on: bool) {
     });
 }
 
-fn read_ai_form(s: &HomeState) -> AiPolishConfig {
+fn read_ai_form(s: &HomeState) -> Result<AiPolishConfig, String> {
     let enabled = s.ai_enable_sw.is_on();
     let enhance_clean = s.ai_clean_sw.is_on();
     let provider = if s.ai_provider_pop.indexOfSelectedItem() == 1 {
@@ -2269,12 +2328,28 @@ fn read_ai_form(s: &HomeState) -> AiPolishConfig {
     let endpoint = s.ai_endpoint_field.stringValue().to_string().trim().to_owned();
     let model = s.ai_model_field.stringValue().to_string().trim().to_owned();
     let api_key_env = s.ai_env_field.stringValue().to_string().trim().to_owned();
-    let mut draft = AiPolishConfig { enabled, provider, endpoint, model, api_key_env, enhance_clean };
+    let raw_timeout = s.ai_timeout_field.stringValue().to_string();
+    let timeout_secs = if raw_timeout.trim().is_empty() {
+        LAST_VIEW.with(|view| view.borrow().ai_polish.effective_timeout_secs())
+    } else {
+        parse_timeout_secs(&raw_timeout)?
+    };
+    s.ai_timeout_field
+        .setStringValue(&NSString::from_str(&timeout_secs.to_string()));
+    let mut draft = AiPolishConfig {
+        enabled,
+        provider,
+        endpoint,
+        model,
+        api_key_env,
+        enhance_clean,
+        timeout_secs,
+    };
     LAST_VIEW.with(|view| draft.discard_inherited_env(&view.borrow().ai_polish));
     if draft.api_key_env.is_empty() {
         s.ai_env_field.setStringValue(&NSString::from_str(""));
     }
-    draft
+    Ok(draft)
 }
 
 // ---------------------------------------------------------------------------
@@ -2343,13 +2418,14 @@ struct HomeState {
     snip_expand_field: Retained<NSTextField>,
     snip_scroll: Retained<NSScrollView>,
 
-    // AI & Translate pane (2 subtabs: Provider & Polish | Translation)
+    // AI & Translate pane (3 subtabs: Provider & Polish | Translation | Activity)
     ai_sub_seg: Retained<SegmentedPillView>,
     ai_subpanes: Vec<Retained<FlippedView>>,
     ai_status_badge: Retained<StatusBadgeView>,
     ai_enable_sw: Retained<ToggleSwitchView>,
     ai_clean_sw: Retained<ToggleSwitchView>,
     ai_latinize_sw: Retained<ToggleSwitchView>,
+    ai_timeout_field: Retained<NSTextField>,
     ai_provider_pop: Retained<NSPopUpButton>,
     ai_endpoint_field: Retained<NSTextField>,
     ai_model_field: Retained<NSTextField>,
@@ -2358,6 +2434,19 @@ struct HomeState {
     ai_clear_key_btn: Retained<PillButtonView>,
     ai_env_field: Retained<NSTextField>,
     ai_test_lbl: Retained<NSTextField>,
+
+    // Activity subpane (inside AI & Translate)
+    act_avg_val: Retained<NSTextField>,
+    act_avg_sub: Retained<NSTextField>,
+    act_rate_val: Retained<NSTextField>,
+    act_rate_sub: Retained<NSTextField>,
+    act_fail_val: Retained<NSTextField>,
+    act_fail_sub: Retained<NSTextField>,
+    act_to_val: Retained<NSTextField>,
+    act_to_sub: Retained<NSTextField>,
+    act_apply_to_btn: Retained<PillButtonView>,
+    act_clear_btn: Retained<PillButtonView>,
+    act_scroll: Retained<NSScrollView>,
 
     // Translation subpane (inside AI & Translate)
     prof_intro_lbl: Retained<NSTextField>,
@@ -3360,12 +3449,12 @@ fn ensure_window(mtm: MainThreadMarker, tx: Sender<Event>) {
         p_smart.setHidden(true);
 
         // ===================================================================
-        // PANE 3: AI & TRANSLATE (UNIFIED TAB WITH 2 SUBTABS)
+        // PANE 3: AI & TRANSLATE (UNIFIED TAB WITH 3 SUBTABS)
         // ===================================================================
         let p_ai = FlippedView::new(mtm, pane_rect);
         p_ai.addSubview(&make_label(
             mtm,
-            NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(204.0, 28.0)),
+            NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(196.0, 28.0)),
             "AI & Translate",
             21.0,
             0.35,
@@ -3373,8 +3462,8 @@ fn ensure_window(mtm: MainThreadMarker, tx: Sender<Event>) {
         ));
         let ai_sub_seg = SegmentedPillView::new(
             mtm,
-            NSRect::new(NSPoint::new(212.0, 0.0), NSSize::new(296.0, 30.0)),
-            vec!["Provider & Polish", "Translation"],
+            NSRect::new(NSPoint::new(204.0, 0.0), NSSize::new(378.0, 30.0)),
+            vec!["Provider & Polish", "Translation", "Activity"],
             0,
             SegAction::AiSubtab,
         );
@@ -3576,7 +3665,7 @@ fn ensure_window(mtm: MainThreadMarker, tx: Sender<Event>) {
             mtm,
             NSRect::new(NSPoint::new(0.0, 346.0), NSSize::new(pw, 186.0)),
         );
-        ai_beh.set_hairlines(vec![124.0]);
+        ai_beh.set_hairlines(vec![126.0]);
         let overline_pol = make_label(
             mtm,
             NSRect::new(NSPoint::new(16.0, 11.0), NSSize::new(360.0, 16.0)),
@@ -3587,20 +3676,42 @@ fn ensure_window(mtm: MainThreadMarker, tx: Sender<Event>) {
         );
         ai_beh.addSubview(&overline_pol);
         accent_labels.push(overline_pol);
+        ai_beh.addSubview(&make_label(
+            mtm,
+            NSRect::new(NSPoint::new(pw - 224.0, 10.0), NSSize::new(80.0, 17.0)),
+            "Timeout (s)",
+            11.5,
+            0.25,
+            &muted,
+        ));
+        let ai_timeout_field = NSTextField::initWithFrame(
+            mtm.alloc(),
+            NSRect::new(NSPoint::new(pw - 144.0, 7.0), NSSize::new(52.0, 22.0)),
+        );
+        ai_timeout_field.setAlignment(NSTextAlignment::Center);
+        ai_timeout_field.setPlaceholderString(Some(&NSString::from_str("8")));
+        ai_beh.addSubview(&ai_timeout_field);
+        ai_beh.addSubview(&PillButtonView::new(
+            mtm,
+            NSRect::new(NSPoint::new(pw - 84.0, 6.0), NSSize::new(68.0, 24.0)),
+            "Apply",
+            ButtonKind::Quiet,
+            PillAction::ApplyAiTimeout,
+        ));
         let ai_enable_sw = add_switch_row(
             mtm,
             &ai_beh,
             16.0,
-            32.0,
+            34.0,
             pw - 32.0,
-            "Enable optional AI Polish on ordinary dictation (8 s cap, automatic offline Clean fallback)",
+            "Enable optional AI Polish on ordinary dictation (automatic offline Clean fallback on timeout)",
             SwitchAction::AiEnable,
         );
         let ai_clean_sw = add_switch_row(
             mtm,
             &ai_beh,
             16.0,
-            62.0,
+            64.0,
             pw - 32.0,
             "Also enhance Clean style with AI (otherwise only Formal calls AI)",
             SwitchAction::AiClean,
@@ -3609,14 +3720,14 @@ fn ensure_window(mtm: MainThreadMarker, tx: Sender<Event>) {
             mtm,
             &ai_beh,
             16.0,
-            92.0,
+            94.0,
             pw - 32.0,
             "Write English technical terms & proper nouns in Latin script (synced with Smart Text)",
             SwitchAction::Latinize,
         );
         let priv_lbl = make_label(
             mtm,
-            NSRect::new(NSPoint::new(16.0, 132.0), NSSize::new(pw - 32.0, 46.0)),
+            NSRect::new(NSPoint::new(16.0, 134.0), NSSize::new(pw - 32.0, 44.0)),
             "Polish and Translation share this saved provider, with separate switches and timeouts. Only text is sent; your API key stays in an owner-only file outside config.json. Secure Event Input blocks sending.",
             11.5,
             0.0,
@@ -4009,8 +4120,113 @@ fn ensure_window(mtm: MainThreadMarker, tx: Sender<Event>) {
         sp_ai_trans.addSubview(&prof_edit);
         sp_ai_trans.setHidden(true);
 
+        // --- Subpane 2: AI Activity (Latency, Success Rate & Timeout History) ---
+        let sp_ai_activity = FlippedView::new(mtm, ai_sub_rect);
+        sp_ai_activity.addSubview(&make_label(
+            mtm,
+            NSRect::new(NSPoint::new(0.0, 4.0), NSSize::new(pw - 266.0, 18.0)),
+            "Latency & status of recent AI Polish, Translation, and Test calls (metadata only — no spoken text or keys stored).",
+            12.0,
+            0.0,
+            &muted,
+        ));
+        let act_apply_to_btn = PillButtonView::new(
+            mtm,
+            NSRect::new(NSPoint::new(pw - 254.0, 0.0), NSSize::new(142.0, 26.0)),
+            "Use Suggested",
+            ButtonKind::Quiet,
+            PillAction::ApplySuggestedAiTimeout,
+        );
+        act_apply_to_btn.setHidden(true);
+        sp_ai_activity.addSubview(&act_apply_to_btn);
+        let act_clear_btn = PillButtonView::new(
+            mtm,
+            NSRect::new(NSPoint::new(pw - 102.0, 0.0), NSSize::new(102.0, 26.0)),
+            "Clear Log",
+            ButtonKind::DangerGhost,
+            PillAction::ClearAiActivity,
+        );
+        sp_ai_activity.addSubview(&act_clear_btn);
+
+        let kpi4_w = (pw - 36.0) / 4.0;
+        let mk_act_kpi = |x: f64, title: &str| -> (Retained<NSTextField>, Retained<NSTextField>) {
+            let card = SurfaceCardView::new(
+                mtm,
+                NSRect::new(NSPoint::new(x, 34.0), NSSize::new(kpi4_w, 78.0)),
+            );
+            card.addSubview(&make_label(
+                mtm,
+                NSRect::new(NSPoint::new(14.0, 11.0), NSSize::new(kpi4_w - 28.0, 14.0)),
+                title,
+                10.0,
+                0.35,
+                &muted,
+            ));
+            let val = make_label(
+                mtm,
+                NSRect::new(NSPoint::new(14.0, 28.0), NSSize::new(kpi4_w - 28.0, 26.0)),
+                "—",
+                21.0,
+                0.4,
+                &primary,
+            );
+            let sub = make_label(
+                mtm,
+                NSRect::new(NSPoint::new(14.0, 56.0), NSSize::new(kpi4_w - 28.0, 15.0)),
+                "No requests yet",
+                11.0,
+                0.0,
+                &muted,
+            );
+            card.addSubview(&val);
+            card.addSubview(&sub);
+            sp_ai_activity.addSubview(&card);
+            (val, sub)
+        };
+        let (act_avg_val, act_avg_sub) = mk_act_kpi(0.0, "AVG LATENCY");
+        let (act_rate_val, act_rate_sub) = mk_act_kpi(kpi4_w + 12.0, "SUCCESS RATE");
+        let (act_fail_val, act_fail_sub) = mk_act_kpi((kpi4_w + 12.0) * 2.0, "TIMEOUTS & ERRORS");
+        let (act_to_val, act_to_sub) = mk_act_kpi((kpi4_w + 12.0) * 3.0, "POLISH TIMEOUT");
+
+        let act_list_y = 124.0;
+        let act_list_h = ai_sub_h - act_list_y;
+        let act_list_card = SurfaceCardView::new(
+            mtm,
+            NSRect::new(NSPoint::new(0.0, act_list_y), NSSize::new(pw, act_list_h)),
+        );
+        act_list_card.set_hairlines(vec![34.0]);
+        let overline_act = make_label(
+            mtm,
+            NSRect::new(NSPoint::new(16.0, 10.0), NSSize::new(360.0, 16.0)),
+            "RECENT AI REQUESTS (NEWEST FIRST)",
+            10.5,
+            0.35,
+            &accent,
+        );
+        act_list_card.addSubview(&overline_act);
+        accent_labels.push(overline_act);
+        let col_hint = make_label(
+            mtm,
+            NSRect::new(NSPoint::new(pw - 220.0, 10.0), NSSize::new(204.0, 16.0)),
+            "DURATION · LIMIT",
+            10.0,
+            0.3,
+            &muted,
+        );
+        col_hint.setAlignment(NSTextAlignment::Right);
+        act_list_card.addSubview(&col_hint);
+
+        let act_scroll = make_scroll(
+            mtm,
+            NSRect::new(NSPoint::new(8.0, 38.0), NSSize::new(pw - 16.0, act_list_h - 46.0)),
+        );
+        act_list_card.addSubview(&act_scroll);
+        sp_ai_activity.addSubview(&act_list_card);
+        sp_ai_activity.setHidden(true);
+
         p_ai.addSubview(&sp_ai_polish);
         p_ai.addSubview(&sp_ai_trans);
+        p_ai.addSubview(&sp_ai_activity);
         p_ai.setHidden(true);
 
         // ===================================================================
@@ -4500,7 +4716,7 @@ fn ensure_window(mtm: MainThreadMarker, tx: Sender<Event>) {
 
         let panes = vec![p_studio, p_hist, p_smart, p_ai, p_langs, p_set];
         let smart_subpanes = vec![sp_styles, sp_vocab, sp_snip];
-        let ai_subpanes = vec![sp_ai_polish, sp_ai_trans];
+        let ai_subpanes = vec![sp_ai_polish, sp_ai_trans, sp_ai_activity];
         let state = HomeState {
             window,
             target,
@@ -4555,6 +4771,7 @@ fn ensure_window(mtm: MainThreadMarker, tx: Sender<Event>) {
             ai_enable_sw,
             ai_clean_sw,
             ai_latinize_sw,
+            ai_timeout_field,
             ai_provider_pop,
             ai_endpoint_field,
             ai_model_field,
@@ -4563,6 +4780,17 @@ fn ensure_window(mtm: MainThreadMarker, tx: Sender<Event>) {
             ai_clear_key_btn,
             ai_env_field,
             ai_test_lbl,
+            act_avg_val,
+            act_avg_sub,
+            act_rate_val,
+            act_rate_sub,
+            act_fail_val,
+            act_fail_sub,
+            act_to_val,
+            act_to_sub,
+            act_apply_to_btn,
+            act_clear_btn,
+            act_scroll,
             prof_intro_lbl,
             prof_enable_sw,
             prof_remember_sw,
@@ -5073,6 +5301,18 @@ fn apply_ai_subtab(state: &HomeState, idx: usize) {
     for (i, sp) in state.ai_subpanes.iter().enumerate() {
         sp.setHidden(i != clamped);
     }
+    if clamped == 2
+        && let Some(mtm) = MainThreadMarker::new()
+    {
+        let (entries, stats) = ai_polish::activity_snapshot();
+        LAST_VIEW.with(|cell| {
+            let mut v = cell.borrow_mut();
+            v.ai_activity = entries;
+            v.ai_activity_stats = stats;
+            let p = palette(is_dark_view(&state.console_card));
+            rebuild_ai_activity_list(mtm, state, &v, &p);
+        });
+    }
 }
 
 fn apply_theme(window: &NSWindow, theme: ThemeMode) {
@@ -5221,6 +5461,13 @@ fn apply_view(mtm: MainThreadMarker, state: &HomeState, v: &View) {
             .ai_env_field
             .setStringValue(&NSString::from_str(&v.ai_polish.api_key_env));
     }
+    let saved_timeout = v.ai_polish.effective_timeout_secs();
+    if state.target.ivars().ai_timeout_loaded.get() != Some(saved_timeout) {
+        state.target.ivars().ai_timeout_loaded.set(Some(saved_timeout));
+        state
+            .ai_timeout_field
+            .setStringValue(&NSString::from_str(&saved_timeout.to_string()));
+    }
     let p = palette(is_dark_view(&state.console_card));
     state.perm_label.setTextColor(Some(&p.warn_text));
     for lbl in &state.accent_labels {
@@ -5249,6 +5496,9 @@ fn apply_view(mtm: MainThreadMarker, state: &HomeState, v: &View) {
             state.ai_test_lbl.setTextColor(Some(&NSColor::secondaryLabelColor()));
         }
     }
+
+    // AI Activity subtab
+    rebuild_ai_activity_list(mtm, state, v, &p);
 
     // Vocabulary & Snippets
     state.latinize_sw.set_on(v.latinize_english_terms);
@@ -5502,6 +5752,209 @@ fn rebuild_history_list(state: &HomeState, v: &View) {
     *state.target.ivars().history_row_views.borrow_mut() = row_views;
     state.hist_scroll.setDocumentView(Some(&doc));
     refresh_history_detail(state);
+}
+
+fn rebuild_ai_activity_list(mtm: MainThreadMarker, state: &HomeState, v: &View, p: &Palette) {
+    let st = &v.ai_activity_stats;
+    if let Some(avg) = st.avg_ok_ms {
+        state
+            .act_avg_val
+            .setStringValue(&NSString::from_str(&format_duration_ms(avg)));
+        let max_txt = st
+            .max_ok_ms
+            .map(|mx| format!("Max {}", format_duration_ms(mx)))
+            .unwrap_or_default();
+        state.act_avg_sub.setStringValue(&NSString::from_str(&max_txt));
+    } else {
+        state.act_avg_val.setStringValue(&NSString::from_str("—"));
+        state
+            .act_avg_sub
+            .setStringValue(&NSString::from_str("No successful calls yet"));
+    }
+
+    let completed = st.ok + st.timeouts + st.errors;
+    if completed > 0 {
+        let pct = (st.ok * 100) / completed;
+        state
+            .act_rate_val
+            .setStringValue(&NSString::from_str(&format!("{pct}%")));
+        state
+            .act_rate_val
+            .setTextColor(Some(if pct >= 85 {
+                &p.ready_text
+            } else if pct >= 50 {
+                &p.warn_text
+            } else {
+                &p.danger
+            }));
+        let rate_sub = if st.cancelled > 0 {
+            format!("{} / {} ok · {} cancelled", st.ok, completed, st.cancelled)
+        } else {
+            format!("{} / {} succeeded", st.ok, completed)
+        };
+        state.act_rate_sub.setStringValue(&NSString::from_str(&rate_sub));
+    } else {
+        state.act_rate_val.setStringValue(&NSString::from_str("—"));
+        state
+            .act_rate_val
+            .setTextColor(Some(&NSColor::labelColor()));
+        state
+            .act_rate_sub
+            .setStringValue(&NSString::from_str("No completed requests yet"));
+    }
+
+    let fails = st.timeouts + st.errors;
+    state
+        .act_fail_val
+        .setStringValue(&NSString::from_str(&fails.to_string()));
+    state.act_fail_val.setTextColor(Some(if fails == 0 {
+        &p.ready_text
+    } else if st.errors > 0 {
+        &p.danger
+    } else {
+        &p.warn_text
+    }));
+    state.act_fail_sub.setStringValue(&NSString::from_str(&format!(
+        "{} timeout · {} error",
+        st.timeouts, st.errors
+    )));
+
+    let cur_to = v.ai_polish.effective_timeout_secs();
+    state
+        .act_to_val
+        .setStringValue(&NSString::from_str(&format!("{cur_to} s")));
+    if let Some(rec) = st.recommended_timeout_secs {
+        if rec > cur_to {
+            state
+                .act_to_sub
+                .setStringValue(&NSString::from_str(&format!("Suggested: {rec} s (raise)")));
+            state.act_to_sub.setTextColor(Some(&p.warn_text));
+            state
+                .act_apply_to_btn
+                .set_title(&format!("Set Polish to {rec} s"));
+            state.act_apply_to_btn.setHidden(false);
+        } else {
+            state
+                .act_to_sub
+                .setStringValue(&NSString::from_str(&format!("Within budget (rec. {rec} s)")));
+            state.act_to_sub.setTextColor(Some(&p.ready_text));
+            state.act_apply_to_btn.setHidden(true);
+        }
+    } else {
+        state
+            .act_to_sub
+            .setStringValue(&NSString::from_str("Adjustable in Provider & Polish"));
+        state
+            .act_to_sub
+            .setTextColor(Some(&NSColor::secondaryLabelColor()));
+        state.act_apply_to_btn.setHidden(true);
+    }
+    state.act_clear_btn.set_enabled(!v.ai_activity.is_empty());
+
+    let frame_w = state.act_scroll.frame().size.width;
+    let row_h = 54.0;
+    let total_h = ((v.ai_activity.len().max(1) as f64) * row_h + 6.0)
+        .max(state.act_scroll.frame().size.height);
+    let doc = FlippedView::new(
+        mtm,
+        NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(frame_w, total_h)),
+    );
+    if v.ai_activity.is_empty() {
+        let lbl = make_label(
+            mtm,
+            NSRect::new(NSPoint::new(10.0, 14.0), NSSize::new(frame_w - 20.0, 36.0)),
+            "No AI requests recorded yet. Dictate with AI Polish or Translation enabled, or click Test Connection.",
+            12.5,
+            0.0,
+            &NSColor::secondaryLabelColor(),
+        );
+        lbl.setMaximumNumberOfLines(2);
+        doc.addSubview(&lbl);
+    } else {
+        for (i, entry) in v.ai_activity.iter().enumerate() {
+            let y = (i as f64) * row_h;
+            let row = SurfaceCardView::new(
+                mtm,
+                NSRect::new(NSPoint::new(2.0, y + 2.0), NSSize::new(frame_w - 18.0, row_h - 6.0)),
+            );
+            let rw = frame_w - 18.0;
+            let (badge_txt, badge_col) = match entry.status {
+                AiRequestStatus::Ok => ("● OK", &p.ready_text),
+                AiRequestStatus::Timeout => ("● Timeout", &p.warn_text),
+                AiRequestStatus::Error => ("● Error", &p.danger),
+                AiRequestStatus::Cancelled => ("● Cancelled", &p.text_secondary),
+            };
+            row.addSubview(&make_label(
+                mtm,
+                NSRect::new(NSPoint::new(12.0, 8.0), NSSize::new(86.0, 17.0)),
+                badge_txt,
+                11.5,
+                0.35,
+                badge_col,
+            ));
+            let title = format!(
+                "{} · {}   ·   {}",
+                entry.kind.label(),
+                entry.label,
+                history::format_hhmmss(entry.ts)
+            );
+            row.addSubview(&make_label(
+                mtm,
+                NSRect::new(NSPoint::new(100.0, 7.0), NSSize::new(rw - 260.0, 18.0)),
+                &title,
+                12.5,
+                0.25,
+                &NSColor::labelColor(),
+            ));
+            let dur_txt = format!(
+                "{} / {} s",
+                format_duration_ms(entry.duration_ms),
+                entry.timeout_secs
+            );
+            let dur_lbl = make_label(
+                mtm,
+                NSRect::new(NSPoint::new(rw - 154.0, 7.0), NSSize::new(142.0, 18.0)),
+                &dur_txt,
+                12.5,
+                0.35,
+                if entry.status == AiRequestStatus::Ok {
+                    &p.text_primary
+                } else {
+                    badge_col
+                },
+            );
+            dur_lbl.setAlignment(NSTextAlignment::Right);
+            row.addSubview(&dur_lbl);
+
+            let sub_txt = if entry.detail.is_empty() {
+                if entry.model.is_empty() {
+                    String::from("Completed")
+                } else {
+                    entry.model.clone()
+                }
+            } else if entry.model.is_empty() {
+                entry.detail.clone()
+            } else {
+                format!("{}  ·  {}", entry.model, entry.detail)
+            };
+            let sub_lbl = make_label(
+                mtm,
+                NSRect::new(NSPoint::new(12.0, 27.0), NSSize::new(rw - 24.0, 16.0)),
+                &sub_txt,
+                11.0,
+                0.0,
+                if entry.status == AiRequestStatus::Ok {
+                    &p.text_secondary
+                } else {
+                    badge_col
+                },
+            );
+            sub_lbl.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+            row.addSubview(&sub_lbl);
+            doc.addSubview(&row);
+        }
+    }
+    state.act_scroll.setDocumentView(Some(&doc));
 }
 
 fn refresh_history_detail(state: &HomeState) {
