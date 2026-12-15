@@ -1403,7 +1403,7 @@ dependencies = [
 [[package]]
 name = "tinyasr"
 version = "0.1.0"
-source = "git+https://github.com/dkaraush/tinyasr?rev=5ee3fa3c24119d34ef9789da3b27111e1c1d40c8#5ee3fa3c24119d34ef9789da3b27111e1c1d40c8"
+source = "git+https://github.com/dkaraush/tinyasr?rev=169abbc3984a909935e89b4b538fa70844863233#169abbc3984a909935e89b4b538fa70844863233"
 
 [[package]]
 name = "tinylid"
@@ -1558,7 +1558,7 @@ dependencies = [
 
 [[package]]
 name = "walkie"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "block2",
  "cpal",

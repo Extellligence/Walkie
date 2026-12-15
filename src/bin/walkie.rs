@@ -342,7 +342,7 @@ fn run() -> Result<(), String> {
     let start = pools.start_pack(cfg.start_pack.as_deref()).ok_or_else(|| {
         String::from(
             "No speech model is installed.\n\n\
-             models\\en-fa.tzf must sit next to Walkie.exe. If it is not there, put the \
+             models\\fa.tzf must sit next to Walkie.exe. If it is not there, put the \
              models folder back beside the program and start Walkie again.",
         )
     })?;
@@ -437,6 +437,10 @@ fn run() -> Result<(), String> {
         history,
         ai_test_status: None,
         update_status: None,
+        model_update_status: None,
+        pending_model_updates: Vec::new(),
+        model_checking: false,
+        model_updating: false,
         session_seq: 0,
         devices: Vec::new(),
     };
@@ -781,6 +785,97 @@ fn run() -> Result<(), String> {
                     tell(&format!("Could not check for updates.\n\n{e}"), true);
                 }
             },
+            Event::ModelUpdatesChecked(res) => {
+                app.model_checking = false;
+                match res {
+                    Ok(report) if report.updates.is_empty() => {
+                        app.pending_model_updates.clear();
+                        let short_sha: String = report.commit.chars().take(7).collect();
+                        let date = if report.commit_date.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" · {}", report.commit_date)
+                        };
+                        app.model_update_status = Some(format!(
+                            "OK: Models are up to date (commit {short_sha}{date})"
+                        ));
+                        publish_app(&pools, &app, "Ready", "Speech models are up to date", detector.is_some());
+                    }
+                    Ok(report) => {
+                        let total_mb: f64 = report
+                            .updates
+                            .iter()
+                            .map(|u| u.size_bytes as f64)
+                            .sum::<f64>()
+                            / (1024.0 * 1024.0);
+                        let names: Vec<&str> = report.updates.iter().map(|u| u.file.as_str()).collect();
+                        app.model_update_status = Some(format!(
+                            "{} model update(s) available ({:.1} MB): {}",
+                            report.updates.len(),
+                            total_mb,
+                            names.join(", ")
+                        ));
+                        app.pending_model_updates = report.updates;
+                        publish_app(&pools, &app, "Ready", "Model updates available", detector.is_some());
+                    }
+                    Err(e) => {
+                        app.pending_model_updates.clear();
+                        app.model_update_status = Some(format!("Error: Model update check failed: {e}"));
+                        publish_app(&pools, &app, "Ready", "Could not check model updates", detector.is_some());
+                    }
+                }
+            }
+            Event::ModelUpdateProgress { index, total, file, got, bytes_total } => {
+                if app.model_updating {
+                    let pct = if bytes_total > 0 {
+                        format!("{}%", (got * 100 / bytes_total).min(100))
+                    } else {
+                        format!("{:.1} MB", got as f64 / (1024.0 * 1024.0))
+                    };
+                    let msg = format!("Updating {file} ({index}/{total}) · {pct}");
+                    app.model_update_status = Some(msg.clone());
+                    home::update(|v| v.model_update_status = Some(msg));
+                }
+            }
+            Event::ModelsUpdated(res) => {
+                app.model_updating = false;
+                match res {
+                    Ok(files) => {
+                        if files.iter().any(|f| f == langs::VAD_FILE) {
+                            pools.forget_all();
+                        } else {
+                            for f in &files {
+                                if f.ends_with(".tzf") {
+                                    pools.forget(f);
+                                }
+                            }
+                        }
+                        if files.iter().any(|f| f == langs::DETECTOR) {
+                            detector = pools.detector_path().and_then(|p| Detector::load(&p).ok());
+                        }
+                        if files.iter().any(|f| f == "fa.tzf")
+                            && app.cfg.start_pack.as_deref() == Some("en-fa.tzf")
+                        {
+                            app.cfg.start_pack = Some(String::from("fa.tzf"));
+                            app.persisted_cfg.start_pack = app.cfg.start_pack.clone();
+                            app.ptt_cfg.start_pack = app.cfg.start_pack.clone();
+                            let _ = config::save(&app.persisted_cfg);
+                        }
+                        app.pending_model_updates.clear();
+                        app.model_update_status = Some(format!(
+                            "OK: Updated {} model(s) ({}) — active now",
+                            files.len(),
+                            files.join(", ")
+                        ));
+                        publish_app(&pools, &app, "Ready", "Speech models updated and reloaded", detector.is_some());
+                    }
+                    Err(e) => {
+                        app.model_update_status = Some(format!("Error: Model update failed: {e}"));
+                        publish_app(&pools, &app, "Ready", "Model update failed", detector.is_some());
+                        tell(&format!("Model update failed.\n\n{e}"), true);
+                    }
+                }
+            }
             Event::AiTested(res) => match res {
                 Ok(msg) => {
                     app.ai_test_status = Some(format!("OK: {msg}"));
@@ -921,7 +1016,7 @@ fn run() -> Result<(), String> {
                     publish_app(&pools, &app, "Ready", "Shortcut and microphone saved", detector.is_some());
                 }
                 Cmd::DownloadPack(file) => {
-                    if pools.installed(&file) || app.downloading.is_some() {
+                    if pools.installed(&file) || app.downloading.is_some() || app.model_checking || app.model_updating {
                         continue;
                     }
                     app.downloading = Some(file.clone());
@@ -947,6 +1042,7 @@ fn run() -> Result<(), String> {
                 }
                 Cmd::RemovePack(file) => {
                     pools.forget(&file);
+                    app.pending_model_updates.retain(|u| u.file != file);
                     if let Err(e) = langs::remove(&file) {
                         tell(&format!("Could not remove {file}.\n\n{e}"), true);
                     }
@@ -1160,6 +1256,68 @@ fn run() -> Result<(), String> {
                         let _ = worker.send(Event::UpdateChecked(update::check_latest()));
                     });
                 }
+                Cmd::CheckModelUpdates => {
+                    if app.downloading.is_some() || app.model_checking || app.model_updating {
+                        continue;
+                    }
+                    app.model_checking = true;
+                    app.pending_model_updates.clear();
+                    app.model_update_status = Some(String::from("Checking tinyasr on GitHub…"));
+                    publish_app(&pools, &app, "Ready", "Checking model updates…", detector.is_some());
+                    let installed = pools.installed_model_files();
+                    let worker = app.tx.clone();
+                    if let Err(e) = thread::Builder::new().name(String::from("walkie-model-check")).spawn(move || {
+                        let res = langs::check_model_updates(&installed);
+                        let _ = worker.send(Event::ModelUpdatesChecked(res));
+                    }) {
+                        app.model_checking = false;
+                        app.model_update_status = Some(format!("Error: Could not check model updates: {e}"));
+                        publish_app(&pools, &app, "Ready", "Could not check model updates", detector.is_some());
+                    }
+                }
+                Cmd::UpdateModels => {
+                    if app.downloading.is_some()
+                        || app.model_checking
+                        || app.model_updating
+                        || app.pending_model_updates.is_empty()
+                    {
+                        continue;
+                    }
+                    app.model_updating = true;
+                    let updates = app.pending_model_updates.clone();
+                    let vad_path = pools.vad_path();
+                    let asr_path = app
+                        .cfg
+                        .start_pack
+                        .as_deref()
+                        .and_then(|f| pools.path(f))
+                        .or_else(|| pools.installed_packs().first().and_then(|p| pools.path(p.file)));
+                    app.model_update_status = Some(format!("Downloading {} model update(s)…", updates.len()));
+                    publish_app(&pools, &app, "Ready", "Updating speech models…", detector.is_some());
+                    let worker = app.tx.clone();
+                    if let Err(e) = thread::Builder::new().name(String::from("walkie-model-update")).spawn(move || {
+                        let progress_tx = worker.clone();
+                        let res = langs::apply_model_updates(
+                            &updates,
+                            vad_path.as_deref(),
+                            asr_path.as_deref(),
+                            move |index, total, file, got, bytes_total| {
+                                let _ = progress_tx.send(Event::ModelUpdateProgress {
+                                    index,
+                                    total,
+                                    file: file.to_owned(),
+                                    got,
+                                    bytes_total,
+                                });
+                            },
+                        );
+                        let _ = worker.send(Event::ModelsUpdated(res));
+                    }) {
+                        app.model_updating = false;
+                        app.model_update_status = Some(format!("Error: Could not start model update: {e}"));
+                        publish_app(&pools, &app, "Ready", "Could not start model update", detector.is_some());
+                    }
+                }
             },
         }
     }
@@ -1197,6 +1355,10 @@ struct App {
     history: HistoryStore,
     ai_test_status: Option<String>,
     update_status: Option<String>,
+    model_update_status: Option<String>,
+    pending_model_updates: Vec<langs::ModelUpdateItem>,
+    model_checking: bool,
+    model_updating: bool,
     session_seq: u64,
     devices: Vec<String>,
 }
@@ -1238,7 +1400,13 @@ fn publish_app(pools: &Pools, app: &App, status: &str, detail: &str, detecting: 
     let removable: Vec<String> = pools
         .installed_packs()
         .iter()
-        .filter(|p| langs::dir().join(p.file).exists())
+        .filter(|p| pools.is_removable(p.file))
+        .map(|p| p.file.to_owned())
+        .collect();
+    let updated_builtins: Vec<String> = pools
+        .installed_packs()
+        .iter()
+        .filter(|p| pools.is_user_updated_builtin(p.file))
         .map(|p| p.file.to_owned())
         .collect();
     let translation = app.cfg.translation.clone();
@@ -1251,6 +1419,9 @@ fn publish_app(pools: &Pools, app: &App, status: &str, detail: &str, detecting: 
     let ai_test_status = app.ai_test_status.clone();
     let (ai_activity, ai_activity_stats) = ai_polish::activity_snapshot();
     let update_status = app.update_status.clone();
+    let model_update_status = app.model_update_status.clone();
+    let model_updates_ready = app.pending_model_updates.len();
+    let model_updating = app.model_checking || app.model_updating;
     publish(pools, &app.cfg, status, detail, detecting, app.download_progress.clone());
     home::update(move |v| {
         v.history = entries;
@@ -1273,6 +1444,7 @@ fn publish_app(pools: &Pools, app: &App, status: &str, detail: &str, detecting: 
         v.device = device;
         v.devices = devices;
         v.removable = removable;
+        v.updated_builtins = updated_builtins;
         v.ai_polish = ai_polish;
         v.translation = translation;
         v.translation_enabled = translation_enabled;
@@ -1281,6 +1453,9 @@ fn publish_app(pools: &Pools, app: &App, status: &str, detail: &str, detecting: 
         v.ai_activity = ai_activity;
         v.ai_activity_stats = ai_activity_stats;
         v.update_status = update_status;
+        v.model_update_status = model_update_status;
+        v.model_updates_ready = model_updates_ready;
+        v.model_updating = model_updating;
     });
 }
 

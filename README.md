@@ -85,6 +85,7 @@ xattr -cr /Applications/Walkie.app
 
 - **تاریخچه:** روشن کردن ذخیره‌سازی فقط روی دیکته‌های بعدی اثر دارد. متن‌های موقت قبلی روی دیسک نوشته نمی‌شوند.
 - **متن هوشمند:** در تب **Smart Text** با **Add rule** جایگزینی واژه و با **Add snippet** میانبر صوتی بسازید.
+- **به‌روزرسانی مدل‌های گفتار (<code dir="ltr">Settings → Check Model Updates</code>):** بررسی و آپدیت یک‌کلیکی مدل‌های <code dir="ltr">tinyasr</code> از GitHub همراه با راستی‌آزمایی هش و لود فوری بدون ری‌استارت، و مدل جدید فارسی نسخهٔ ۲ (<code dir="ltr">fa.tzf</code>).
 
 - **میانبرهای پشتیبانی‌شده (مک و ویندوز):** هر کلید تکی کیبورد (<code dir="ltr">Fn</code>، <code dir="ltr">RightCtrl</code>، <code dir="ltr">RightOpt</code>، <code dir="ltr">PgUp/PgDn</code>، <code dir="ltr">F1–F24</code> و…)، میانبرهای ترکیبی با Modifier و دکمه‌های جانبی ماوس (<code dir="ltr">Mouse3–Mouse5</code>). کلید <code dir="ltr">Esc</code> ضبط را لغو می‌کند.
 - **خط فرمان:** برای مشاهدهٔ فلگ‌های اختیاری دستور <code dir="ltr">Walkie --help</code> را اجرا کنید.
@@ -107,7 +108,7 @@ xattr -cr /Applications/Walkie.app
 bash tools/fetch-models.sh
 MACOSX_DEPLOYMENT_TARGET=13.0 cargo build --release --bin Walkie
 cargo test --release --lib
-VERSION=v0.3.2 bash tools/bundle-macos.sh
+VERSION=v0.3.3 bash tools/bundle-macos.sh
 ```
 
 </div>

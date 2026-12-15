@@ -39,7 +39,7 @@ jobs:
           $stage = "dist/Walkie-$tag-windows-x64"
           New-Item -ItemType Directory -Force -Path "$stage/models" | Out-Null
           Copy-Item "target/release/Walkie.exe" "$stage/"
-          Copy-Item "models/en-fa.tzf", "models/silero_vad.onnx", "models/tinylid.bin" "$stage/models/"
+          Copy-Item "models/fa.tzf", "models/en-ru-uk.tzf", "models/silero_vad.onnx", "models/tinylid.bin" "$stage/models/"
           Copy-Item "LICENSE", "README.md" "$stage/"
           Compress-Archive -Path "$stage/*" -DestinationPath "dist/Walkie-$tag-windows-x64.zip" -Force
           Get-Item "dist/Walkie-$tag-windows-x64.zip" | Format-Table Name, Length
@@ -115,7 +115,7 @@ jobs:
           cat > release-notes.md <<'EOF'
           ## Walkie ${{ env.TAG_NAME }}
 
-          Hold-to-talk offline speech dictation for **Windows x64** and **macOS Apple Silicon (ARM64)** with bundled Persian/English ASR (`en-fa.tzf`), Silero VAD, and automatic spoken language detection (`tinylid.bin`).
+          Hold-to-talk offline speech dictation for **Windows x64** and **macOS Apple Silicon (ARM64)** with bundled Persian v2 (`fa.tzf`), English/Russian/Ukrainian (`en-ru-uk.tzf`), Silero VAD, and automatic spoken language detection (`tinylid.bin`).
 
           ### Downloads
           - **Windows (x64):** `Walkie-${{ env.TAG_NAME }}-windows-x64.zip` — extract and run `Walkie.exe` (keep the `models/` folder alongside `Walkie.exe`).
@@ -124,7 +124,10 @@ jobs:
             - Grant **Microphone** and **Accessibility** permissions from Walkie's first-run setup window.
 
           ### Highlights
-          - **Windows Inline `Record Shortcut…` Capture (1:1 Parity with macOS):** Added native low-level key & mouse button recording directly in **Settings → Shortcut & Microphone** (2-row layout matching macOS) and beside both **Switch shortcut** and **Direct shortcut** in **AI & Translate → Translation** — capture any single keyboard key, modifier chord, or side mouse button (`Mouse3`–`Mouse5`) with one click (`Esc` cancels).
+          - **Persian v2 Speech Model (`fa.tzf`) + Bundled English (`en-ru-uk.tzf`) &amp; Updated `tinylid.bin`:** Upgraded to `dkaraush/tinyasr` (`169abbc`) — Persian now uses the dedicated TZF7 Zapformer v2 model (`fa.tzf`: ZWNJ-preserving, colloquial Neyshekar training, native inline English code-switching, CV17 WER improved from 14.29% → 11.7%) paired with `en-ru-uk.tzf` for pure English and automatic upgrade from legacy `en-fa.tzf`.
+          - **One-Click Speech Model Updates from GitHub (`Settings → Check Model Updates`, macOS &amp; Windows):** Check `dkaraush/tinyasr` directly from Settings, verify Git blob SHA-1 and in-memory engine compatibility before atomically saving updates to the user models folder (`manifest.json`), and hot-reload immediately without restarting Walkie.
+          - **More Natural, Human-Sounding AI Polish (`Clean` &amp; `Formal`):** Improved the AI Polish prompt to repair context-dependent ASR substitutions, verb–subject agreement, fillers, false starts, and tangled spoken phrasing while keeping colloquial tone and minimal everyday punctuation (no AI-style guillemets, parentheses, em-dashes, semicolons, or unrequested diacritics).
+          - **Windows Inline `Record Shortcut…` Capture (1:1 Parity with macOS):** Added native low-level key &amp; mouse button recording directly in **Settings → Shortcut & Microphone** (2-row layout matching macOS) and beside both **Switch shortcut** and **Direct shortcut** in **AI &amp; Translate → Translation** — capture any single keyboard key, modifier chord, or side mouse button (`Mouse3`–`Mouse5`) with one click (`Esc` cancels).
           - **AI Activity Log &amp; Latency Stats (`AI & Translate → Activity`, macOS &amp; Windows):** Metadata-only history of your last 100 AI Polish, Translation, and Test requests (no spoken text or API keys stored) with average/max latency, success rate, timeout/error breakdown, one-click smart timeout recommendations, and clear log.
           - **Configurable AI Polish Timeout (`1–60 s`):** Tune AI Polish timeout directly from `AI & Translate → Provider & Polish` (dedicated `Timeout (s)` + `Apply` on macOS, `− / +` stepper on Windows) so slower models don't silently fall back to offline `Clean` at 8 seconds.
           - **Live Translation Profiles (`Fn+B` / `Ctrl+Alt+B`) &amp; Unified 6-Tab Studio UI:** Cycle between `DICT` and `EN`, `PRO`, `DEV`, `AI`, `S`, or custom profiles (`C1+`), unified inline Settings, clickable macOS permissions badge, unified Teal icon + customizable active tray color, bundled **Vazirmatn** typography, and native RTL live preview on both macOS and Windows.

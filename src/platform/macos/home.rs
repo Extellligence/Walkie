@@ -819,6 +819,8 @@ enum PillAction {
     DownloadPack(usize),
     RemovePack(usize),
     CheckUpdates,
+    CheckModelUpdates,
+    UpdateModels,
     CopyRecent(usize),
     // Inline Profiles tab actions
     ProfMoveUp,
@@ -2136,6 +2138,12 @@ fn dispatch_pill_action(action: PillAction) {
             PillAction::CheckUpdates => {
                 let _ = tx.send(Event::Cmd(Cmd::CheckUpdates));
             }
+            PillAction::CheckModelUpdates => {
+                let _ = tx.send(Event::Cmd(Cmd::CheckModelUpdates));
+            }
+            PillAction::UpdateModels => {
+                let _ = tx.send(Event::Cmd(Cmd::UpdateModels));
+            }
             PillAction::CopyRecent(idx) => {
                 LAST_VIEW.with(|v| {
                     let view = v.borrow();
@@ -2494,6 +2502,9 @@ struct HomeState {
     set_live_sw: Retained<ToggleSwitchView>,
     set_autostart_sw: Retained<ToggleSwitchView>,
     set_update_lbl: Retained<NSTextField>,
+    set_model_check_btn: Retained<PillButtonView>,
+    set_model_update_btn: Retained<PillButtonView>,
+    set_model_update_lbl: Retained<NSTextField>,
 }
 
 thread_local! {
@@ -4358,7 +4369,7 @@ fn ensure_window(mtm: MainThreadMarker, tx: Sender<Event>) {
         let sw_w = pw - 10.0;
         let set_doc = FlippedView::new(
             mtm,
-            NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(sw_w, 722.0)),
+            NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(sw_w, 766.0)),
         );
 
         // Card 1: Shortcut & Microphone (aligned symmetric 2-column grid, flush right!)
@@ -4614,9 +4625,9 @@ fn ensure_window(mtm: MainThreadMarker, tx: Sender<Event>) {
         // Card 4: Appearance, Active Tray Color & Updates
         let set_c3 = SurfaceCardView::new(
             mtm,
-            NSRect::new(NSPoint::new(0.0, 494.0), NSSize::new(sw_w, 204.0)),
+            NSRect::new(NSPoint::new(0.0, 494.0), NSSize::new(sw_w, 248.0)),
         );
-        set_c3.set_hairlines(vec![74.0, 112.0, 156.0]);
+        set_c3.set_hairlines(vec![74.0, 112.0, 156.0, 200.0]);
         let overline_s3 = make_label(
             mtm,
             NSRect::new(NSPoint::new(16.0, 14.0), NSSize::new(320.0, 16.0)),
@@ -4700,6 +4711,32 @@ fn ensure_window(mtm: MainThreadMarker, tx: Sender<Event>) {
             &muted,
         );
         set_c3.addSubview(&set_update_lbl);
+        let set_model_check_btn = PillButtonView::new(
+            mtm,
+            NSRect::new(NSPoint::new(16.0, 208.0), NSSize::new(156.0, 28.0)),
+            "Check Model Updates",
+            ButtonKind::Quiet,
+            PillAction::CheckModelUpdates,
+        );
+        let set_model_update_lbl = make_label(
+            mtm,
+            NSRect::new(NSPoint::new(186.0, 212.0), NSSize::new(sw_w - 338.0, 20.0)),
+            "Speech models: dkaraush/tinyasr (GitHub)",
+            12.0,
+            0.0,
+            &muted,
+        );
+        let set_model_update_btn = PillButtonView::new(
+            mtm,
+            NSRect::new(NSPoint::new(sw_w - 142.0, 208.0), NSSize::new(126.0, 28.0)),
+            "Update Models",
+            ButtonKind::Primary,
+            PillAction::UpdateModels,
+        );
+        set_model_update_btn.setHidden(true);
+        set_c3.addSubview(&set_model_check_btn);
+        set_c3.addSubview(&set_model_update_lbl);
+        set_c3.addSubview(&set_model_update_btn);
         set_doc.addSubview(&set_c3);
 
         set_scroll.setDocumentView(Some(&set_doc));
@@ -4832,6 +4869,9 @@ fn ensure_window(mtm: MainThreadMarker, tx: Sender<Event>) {
             set_live_sw,
             set_autostart_sw,
             set_update_lbl,
+            set_model_check_btn,
+            set_model_update_btn,
+            set_model_update_lbl,
         };
         apply_tab(&state, 0);
         apply_smart_subtab(&state, 0);
@@ -5554,7 +5594,9 @@ fn apply_view(mtm: MainThreadMarker, state: &HomeState, v: &View) {
                 row.status_label.setStringValue(&NSString::from_str("Installed"));
                 row.remove_btn.setHidden(false);
             } else {
-                row.status_label.setStringValue(&NSString::from_str("Built-in"));
+                let updated = v.updated_builtins.iter().any(|f| f == row.file);
+                row.status_label
+                    .setStringValue(&NSString::from_str(if updated { "Updated" } else { "Built-in" }));
                 row.remove_btn.setHidden(true);
             }
         } else {
@@ -5607,6 +5649,31 @@ fn apply_view(mtm: MainThreadMarker, state: &HomeState, v: &View) {
     }
     if let Some(upd) = &v.update_status {
         state.set_update_lbl.setStringValue(&NSString::from_str(upd));
+    }
+    state
+        .set_model_check_btn
+        .set_enabled(!v.model_updating && v.download.is_none());
+    let show_model_update = v.model_updates_ready > 0 && !v.model_updating && v.download.is_none();
+    state.set_model_update_btn.setHidden(!show_model_update);
+    state.set_model_update_btn.set_enabled(show_model_update);
+    if let Some(upd) = &v.model_update_status {
+        state.set_model_update_lbl.setStringValue(&NSString::from_str(upd));
+        if upd.starts_with('✓') {
+            state.set_model_update_lbl.setTextColor(Some(&p.ready_text));
+        } else if upd.starts_with('✕') {
+            state.set_model_update_lbl.setTextColor(Some(&p.danger));
+        } else {
+            state
+                .set_model_update_lbl
+                .setTextColor(Some(&NSColor::secondaryLabelColor()));
+        }
+    } else {
+        state
+            .set_model_update_lbl
+            .setStringValue(&NSString::from_str("Speech models: dkaraush/tinyasr (GitHub)"));
+        state
+            .set_model_update_lbl
+            .setTextColor(Some(&NSColor::secondaryLabelColor()));
     }
 }
 

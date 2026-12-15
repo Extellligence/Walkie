@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# Walkie — starter model fetcher for macOS / Linux (en-fa.tzf, silero_vad.onnx, tinylid.bin).
+# Walkie — starter model fetcher for macOS / Linux (fa.tzf, en-ru-uk.tzf, silero_vad.onnx, tinylid.bin).
 # Pins exact upstream commits matching Cargo.toml and verifies SHA-256 checksums before gunzip.
 
 set -euo pipefail
@@ -9,8 +9,8 @@ set -euo pipefail
 OUT_DIR="${1:-$(cd "$(dirname "$0")/.." && pwd)/models}"
 mkdir -p "$OUT_DIR"
 
-TINYASR_BASE="https://raw.githubusercontent.com/dkaraush/tinyasr/5ee3fa3c24119d34ef9789da3b27111e1c1d40c8/models"
-TINYLID_URL="https://raw.githubusercontent.com/dkaraush/tinylid/64739ceb84a49d2b57bf2b017ac5a70cb6659a4f/tinylid.bin.gz"
+TINYASR_BASE="https://raw.githubusercontent.com/dkaraush/tinyasr/169abbc3984a909935e89b4b538fa70844863233/models"
+TINYLID_URL="$TINYASR_BASE/tinylid.bin.gz"
 
 sha256_file() {
     if command -v shasum >/dev/null 2>&1; then
@@ -28,7 +28,9 @@ fetch_one() {
     local gz="$OUT_DIR/$name.gz.part"
     local tmp="$OUT_DIR/$name.part"
 
-    if [[ -f "$dest" ]]; then
+    local marker="$OUT_DIR/.$name.gz.sha256"
+
+    if [[ -f "$dest" && -f "$marker" ]] && [[ "$(cat "$marker")" == "$expected" ]]; then
         echo "skip   : $name (exists)"
         return
     fi
@@ -46,10 +48,12 @@ fetch_one() {
     gzip -dc "$gz" > "$tmp"
     mv -f "$tmp" "$dest"
     rm -f "$gz"
+    printf '%s\n' "$expected" > "$marker"
 }
 
 fetch_one "silero_vad.onnx" "$TINYASR_BASE/silero_vad.onnx.gz" "4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13"
-fetch_one "en-fa.tzf"       "$TINYASR_BASE/en-fa.tzf.gz"       "026ec5da9f9eede7619f2c18e1fe2766a389dd6368f998572d2edc7cb9e36411"
-fetch_one "tinylid.bin"     "$TINYLID_URL"                     "bdbe2aa4284e50a3e925e9d691288dfc1a5e30ae17a4239683029a191ba773c5"
+fetch_one "fa.tzf"          "$TINYASR_BASE/fa.tzf.gz"          "aaec798b1752cac92070a21f76ade1eb5773d118990345006f92891978a81514"
+fetch_one "en-ru-uk.tzf"    "$TINYASR_BASE/en-ru-uk.tzf.gz"    "5215d4e6c90b9c119f1267862d83833ba5b6ea9c28c5df4ebefe4265e26f2f53"
+fetch_one "tinylid.bin"     "$TINYLID_URL"                     "3c5a84e8ef21c8245f07a9fe1f3ea2c0bf1366b2a2db7ecc26668d491ecf8e79"
 
-ls -lh "$OUT_DIR/en-fa.tzf" "$OUT_DIR/silero_vad.onnx" "$OUT_DIR/tinylid.bin"
+ls -lh "$OUT_DIR/fa.tzf" "$OUT_DIR/en-ru-uk.tzf" "$OUT_DIR/silero_vad.onnx" "$OUT_DIR/tinylid.bin"

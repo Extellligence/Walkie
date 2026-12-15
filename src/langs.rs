@@ -25,6 +25,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use serde::{Deserialize, Serialize};
 use tinyasr::Models;
 
 use crate::config;
@@ -42,24 +43,20 @@ pub struct Pack {
     pub mb: f32,
     /// Expected SHA-256 hex digest of the compressed `.gz` download at the pinned commit.
     pub gz_sha256: &'static str,
+    /// Expected Git blob SHA-1 hex digest of the compressed `.gz` download at the pinned commit.
+    pub gz_git_blob_sha: &'static str,
 }
 
-/// Every pack the engine can load, smallest first so the useful ones are on top:
-/// Persian and English ship with the app, the rest are one click each.
+/// Every pack the engine can load, starter packs first:
+/// Persian (v2) and English ship with the app, the rest are one click each.
 pub const PACKS: &[Pack] = &[
     Pack {
-        file: "en-fa.tzf",
-        name: "Persian + English",
-        langs: &["en", "fa"],
-        mb: 30.1,
-        gz_sha256: "026ec5da9f9eede7619f2c18e1fe2766a389dd6368f998572d2edc7cb9e36411",
-    },
-    Pack {
-        file: "zh.tzf",
-        name: "Chinese — Simplified and Traditional",
-        langs: &["zh-Hans", "zh-Hant"],
-        mb: 37.2,
-        gz_sha256: "5c381dab6ed388ac485c957835e3fe0d67edaebf00c98163b0666dabab478eea",
+        file: "fa.tzf",
+        name: "Persian (v2 — Colloquial & ZWNJ)",
+        langs: &["fa"],
+        mb: 35.8,
+        gz_sha256: "aaec798b1752cac92070a21f76ade1eb5773d118990345006f92891978a81514",
+        gz_git_blob_sha: "548616f1c77cf1bc24e23b851b1d4f83310f2871",
     },
     Pack {
         file: "en-ru-uk.tzf",
@@ -67,6 +64,15 @@ pub const PACKS: &[Pack] = &[
         langs: &["en", "ru", "uk"],
         mb: 33.4,
         gz_sha256: "5215d4e6c90b9c119f1267862d83833ba5b6ea9c28c5df4ebefe4265e26f2f53",
+        gz_git_blob_sha: "b3c9fc7d8f0270eaeae847dfb85d43e81450308f",
+    },
+    Pack {
+        file: "zh.tzf",
+        name: "Chinese — Simplified and Traditional",
+        langs: &["zh-Hans", "zh-Hant"],
+        mb: 37.2,
+        gz_sha256: "5c381dab6ed388ac485c957835e3fe0d67edaebf00c98163b0666dabab478eea",
+        gz_git_blob_sha: "ba43ae0609a817720c61a403bf7f7dd3039740b4",
     },
     Pack {
         file: "en-es-it-pt.tzf",
@@ -74,6 +80,7 @@ pub const PACKS: &[Pack] = &[
         langs: &["en", "es", "it", "pt"],
         mb: 32.2,
         gz_sha256: "7f2dcfcf16abd076769291aff538afa48ae08697c1ec69b90c7b9896f28b2e20",
+        gz_git_blob_sha: "fa7fd4dd5521159511303a93b307cef17dfbd7b7",
     },
     Pack {
         file: "fr-de.tzf",
@@ -81,6 +88,7 @@ pub const PACKS: &[Pack] = &[
         langs: &["fr", "de"],
         mb: 32.3,
         gz_sha256: "bad824503ae2250abab9004e36e863746e540209e01200a2294314e185a6b226",
+        gz_git_blob_sha: "12ade73014b8d33d2b7b12fa23b8e8fd5e9180e0",
     },
     Pack {
         file: "ar.tzf",
@@ -88,6 +96,7 @@ pub const PACKS: &[Pack] = &[
         langs: &["ar"],
         mb: 31.3,
         gz_sha256: "5fe1ead077de58c3ad899b9ca8f25bf64797872ca8f8a380d41a8ed927e8cbb4",
+        gz_git_blob_sha: "e5b5af55e1ffcb6a8810ac80c3f84070c519e02d",
     },
     Pack {
         file: "id-ms.tzf",
@@ -95,6 +104,7 @@ pub const PACKS: &[Pack] = &[
         langs: &["id", "ms"],
         mb: 31.3,
         gz_sha256: "6182c427226c7ac59e92690fb86cde8414eba8ecb41af1d048bfb19d0e552756",
+        gz_git_blob_sha: "e62b09365ba24bfeb475a8704dd6c37104669bf6",
     },
     Pack {
         file: "hi-mr-ur.tzf",
@@ -102,6 +112,7 @@ pub const PACKS: &[Pack] = &[
         langs: &["hi", "mr", "ur"],
         mb: 30.4,
         gz_sha256: "5f537351717b1770462a9d5b5c073e02a8f861b7610afcf517f7b7127cff3840",
+        gz_git_blob_sha: "27176a4e7ca0cb5f1b4fe709a5c60c257c372aeb",
     },
     Pack {
         file: "tr-az.tzf",
@@ -109,6 +120,7 @@ pub const PACKS: &[Pack] = &[
         langs: &["tr", "az"],
         mb: 29.9,
         gz_sha256: "84120b4649fa4d0d44888ef149d03cac9e4cdfd895d3dd17739f07cc63c85f67",
+        gz_git_blob_sha: "1aaa2c366bd33dc6d269f126d5704a2b4aecc2c7",
     },
     Pack {
         file: "en-km.tzf",
@@ -116,6 +128,7 @@ pub const PACKS: &[Pack] = &[
         langs: &["en", "km"],
         mb: 30.1,
         gz_sha256: "3c967ecf85208ef859f8610084df306b844f01a82f072aeda1413f960774d590",
+        gz_git_blob_sha: "d27d2c9df9ecf6fdb60a7a4f5a08e22a402c2264",
     },
     Pack {
         file: "uz.tzf",
@@ -123,16 +136,34 @@ pub const PACKS: &[Pack] = &[
         langs: &["uz-Latn", "uz-Latin-Russian", "uz-Cyrl"],
         mb: 34.2,
         gz_sha256: "525696fb30a35ca5adb5615faec55553f451b9c2aa5401b33fa15bec2ae833b6",
+        gz_git_blob_sha: "c401f86636f691edb358866ac1deafed68cc812f",
+    },
+    Pack {
+        file: "en-fa.tzf",
+        name: "Persian + English (Legacy)",
+        langs: &["en", "fa"],
+        mb: 30.1,
+        gz_sha256: "026ec5da9f9eede7619f2c18e1fe2766a389dd6368f998572d2edc7cb9e36411",
+        gz_git_blob_sha: "7e05ada18689b74815f301c02157c898bbd855a5",
     },
 ];
 
-/// Pinned to the exact `tinyasr` and `tinylid` commits in `Cargo.toml`.
+/// Pinned to the exact `tinyasr` commit in `Cargo.toml`.
+pub const TINYASR_COMMIT: &str = "169abbc3984a909935e89b4b538fa70844863233";
 pub const MODELS_BASE: &str =
-    "https://raw.githubusercontent.com/dkaraush/tinyasr/5ee3fa3c24119d34ef9789da3b27111e1c1d40c8/models/";
+    "https://raw.githubusercontent.com/dkaraush/tinyasr/169abbc3984a909935e89b4b538fa70844863233/models/";
 pub const LID_URL: &str =
-    "https://raw.githubusercontent.com/dkaraush/tinylid/64739ceb84a49d2b57bf2b017ac5a70cb6659a4f/tinylid.bin.gz";
-pub const LID_GZ_SHA256: &str = "bdbe2aa4284e50a3e925e9d691288dfc1a5e30ae17a4239683029a191ba773c5";
+    "https://raw.githubusercontent.com/dkaraush/tinyasr/169abbc3984a909935e89b4b538fa70844863233/models/tinylid.bin.gz";
+pub const LID_GZ_SHA256: &str = "3c5a84e8ef21c8245f07a9fe1f3ea2c0bf1366b2a2db7ecc26668d491ecf8e79";
+pub const LID_GZ_GIT_BLOB_SHA: &str = "80dfd7679551ab9c2e8e4319e77810aeadea3dd8";
+pub const VAD_FILE: &str = "silero_vad.onnx";
 pub const VAD_GZ_SHA256: &str = "4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13";
+pub const VAD_GZ_GIT_BLOB_SHA: &str = "a7c248644718ed29544de783889463a292995045";
+pub const TINYASR_COMMIT_API_URL: &str =
+    "https://api.github.com/repos/dkaraush/tinyasr/commits/main";
+pub const TINYASR_CONTENTS_API_BASE: &str =
+    "https://api.github.com/repos/dkaraush/tinyasr/contents/models";
+pub const TINYASR_RAW_BASE: &str = "https://raw.githubusercontent.com/dkaraush/tinyasr";
 
 /// Upper bounds protecting against oversized remote payloads and gzip bombs.
 pub const MAX_DOWNLOAD_BYTES: usize = 128 * 1024 * 1024;
@@ -317,9 +348,24 @@ impl Pools {
         self.path(LID_FILE)
     }
 
-    /// Whether `file` exists in the user-writable folder (and can be removed by the user).
+    /// Whether `file` exists in the user-writable folder.
     pub fn is_user_installed(&self, file: &str) -> bool {
         self.user_dir.join(file).exists()
+    }
+
+    /// Whether `file` exists in the bundled read-only app resources folder.
+    pub fn is_bundled(&self, file: &str) -> bool {
+        self.bundled_dir.join(file).exists()
+    }
+
+    /// Whether `file` is a user-added extra pack (not bundled with the app).
+    pub fn is_removable(&self, file: &str) -> bool {
+        self.is_user_installed(file) && !self.is_bundled(file)
+    }
+
+    /// Whether `file` is a bundled pack overridden by a newer download in `user_dir`.
+    pub fn is_user_updated_builtin(&self, file: &str) -> bool {
+        self.is_user_installed(file) && self.is_bundled(file)
     }
 
     pub fn installed(&self, file: &str) -> bool {
@@ -331,9 +377,29 @@ impl Pools {
         PACKS.iter().filter(|p| self.installed(p.file)).collect()
     }
 
+    /// Every installed model file (packs + VAD + detector) checked by the GitHub updater.
+    pub fn installed_model_files(&self) -> Vec<String> {
+        let mut out: Vec<String> = self
+            .installed_packs()
+            .into_iter()
+            .map(|p| p.file.to_owned())
+            .collect();
+        if self.vad_installed() {
+            out.push(VAD_FILE.to_owned());
+        }
+        if self.detector_path().is_some() {
+            out.push(DETECTOR.to_owned());
+        }
+        out
+    }
+
     /// The file a session should start in: the one the config remembers, else
-    /// whatever is installed.
+    /// whatever is installed. Automatically migrates legacy `en-fa.tzf` when `fa.tzf` is installed.
     pub fn start_pack(&self, remembered: Option<&str>) -> Option<&'static Pack> {
+        if remembered.is_some_and(|r| r.eq_ignore_ascii_case("en-fa.tzf")) && self.installed("fa.tzf")
+        {
+            return pack("fa.tzf");
+        }
         remembered
             .and_then(pack)
             .filter(|p| self.installed(p.file))
@@ -342,7 +408,14 @@ impl Pools {
 
     /// Pick the best installed pack that writes `lang`, preferring `current`
     /// when it already supports `lang` so bilingual holds avoid redundant decodes.
+    /// Upgrades Persian from legacy `en-fa.tzf` to `fa.tzf` when available.
     pub fn pack_for_installed(&self, lang: &str, current: &str) -> Option<&'static Pack> {
+        if base(lang).eq_ignore_ascii_case("fa")
+            && current.eq_ignore_ascii_case("en-fa.tzf")
+            && self.installed("fa.tzf")
+        {
+            return pack("fa.tzf");
+        }
         if let Some(cur) = pack(current)
             && pack_supports(cur, lang)
             && self.installed(cur.file)
@@ -383,9 +456,14 @@ impl Pools {
         Ok(models)
     }
 
-    /// Forget a pack that was just removed, so the next `get` reads the disk.
+    /// Forget a pack that was just removed or updated, so the next `get` reads the disk.
     pub fn forget(&mut self, file: &str) {
         self.loaded.retain(|(f, _)| f != file);
+    }
+
+    /// Forget all cached models (e.g. after updating the shared VAD).
+    pub fn forget_all(&mut self) {
+        self.loaded.clear();
     }
 
     /// Whether the shared VAD file is present in either directory.
@@ -395,27 +473,350 @@ impl Pools {
 }
 
 // ---------------------------------------------------------------------------
-// Downloads & SHA-256 verification
+// Downloads, SHA-256 / Git Blob SHA-1 verification & GitHub Model Updates
 // ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct InstalledModelMeta {
+    pub git_blob_sha: String,
+    pub commit: String,
+    pub updated_at: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ModelManifest {
+    pub files: HashMap<String, InstalledModelMeta>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModelUpdateItem {
+    pub file: String,
+    pub label: String,
+    pub size_bytes: u64,
+    pub remote_blob_sha: String,
+    pub commit: String,
+    pub commit_date: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModelUpdateReport {
+    pub commit: String,
+    pub commit_date: String,
+    pub commit_summary: String,
+    pub updates: Vec<ModelUpdateItem>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct RemoteModelEntry {
+    pub name: String,
+    #[serde(default)]
+    pub size: u64,
+    pub sha: String,
+}
+
+pub fn model_label(file: &str) -> &'static str {
+    if let Some(p) = pack(file) {
+        p.name
+    } else if file == VAD_FILE {
+        "Voice Activity Detector (Silero VAD)"
+    } else if file == DETECTOR {
+        "Language Detector (tinylid)"
+    } else {
+        "Speech Model"
+    }
+}
+
+pub fn pinned_git_blob_sha(file: &str) -> Option<&'static str> {
+    if let Some(p) = pack(file) {
+        Some(p.gz_git_blob_sha)
+    } else if file == VAD_FILE {
+        Some(VAD_GZ_GIT_BLOB_SHA)
+    } else if file == DETECTOR {
+        Some(LID_GZ_GIT_BLOB_SHA)
+    } else {
+        None
+    }
+}
+
+pub fn is_allowed_model_file(file: &str) -> bool {
+    pack(file).is_some() || file == VAD_FILE || file == DETECTOR
+}
+
+fn is_hex_sha(s: &str, len: usize) -> bool {
+    s.len() == len && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+pub fn load_manifest_from(dir: &Path) -> ModelManifest {
+    let path = dir.join("manifest.json");
+    let Ok(raw) = fs::read_to_string(path) else {
+        return ModelManifest::default();
+    };
+    serde_json::from_str(&raw).unwrap_or_default()
+}
+
+pub fn save_manifest_to(dir: &Path, manifest: &ModelManifest) -> Result<(), String> {
+    let json =
+        serde_json::to_string_pretty(manifest).map_err(|e| format!("encode model manifest: {e}"))?;
+    write_atomic(dir, "manifest.json", json.as_bytes())
+}
+
+fn record_manifest_entry(
+    dir: &Path,
+    file: &str,
+    git_blob_sha: &str,
+    commit: &str,
+    updated_at: &str,
+) -> Result<(), String> {
+    let mut manifest = load_manifest_from(dir);
+    manifest.files.insert(
+        file.to_owned(),
+        InstalledModelMeta {
+            git_blob_sha: git_blob_sha.to_owned(),
+            commit: commit.to_owned(),
+            updated_at: updated_at.to_owned(),
+        },
+    );
+    save_manifest_to(dir, &manifest)
+}
 
 /// Download and install one pack from the pinned catalogue.
 pub fn install(file: &str, progress: impl FnMut(u64, u64)) -> Result<(), String> {
     let pack = pack(file).ok_or_else(|| format!("unknown language pack {file:?}"))?;
     let url = format!("{MODELS_BASE}{}.gz", pack.file);
-    download(&url, &dir(), pack.file, pack.gz_sha256, true, progress)
+    let user_dir = dir();
+    download(&url, &user_dir, pack.file, pack.gz_sha256, true, progress)?;
+    record_manifest_entry(&user_dir, pack.file, pack.gz_git_blob_sha, TINYASR_COMMIT, "")
 }
 
 /// Download the language detector model into the user folder if not present there.
 pub fn ensure_detector(progress: impl FnMut(u64, u64)) -> Result<(), String> {
-    let target = dir().join(LID_FILE);
+    let user_dir = dir();
+    let target = user_dir.join(LID_FILE);
     if target.exists() {
         return Ok(());
     }
-    download(LID_URL, &dir(), LID_FILE, LID_GZ_SHA256, true, progress)
+    download(LID_URL, &user_dir, LID_FILE, LID_GZ_SHA256, true, progress)?;
+    record_manifest_entry(&user_dir, LID_FILE, LID_GZ_GIT_BLOB_SHA, TINYASR_COMMIT, "")
 }
 
 pub fn detector_path() -> PathBuf {
     dir().join(LID_FILE)
+}
+
+pub fn diff_model_updates(
+    commit: &str,
+    commit_date: &str,
+    commit_summary: &str,
+    remote_entries: &[RemoteModelEntry],
+    installed_files: &[String],
+    manifest: &ModelManifest,
+) -> ModelUpdateReport {
+    let mut targets: Vec<String> = Vec::new();
+    for file in installed_files {
+        if is_allowed_model_file(file) && !targets.iter().any(|existing| existing == file) {
+            targets.push(file.clone());
+        }
+    }
+    if targets.iter().any(|f| f == "en-fa.tzf") && !targets.iter().any(|f| f == "fa.tzf") {
+        let pos = targets
+            .iter()
+            .position(|f| f == "en-fa.tzf")
+            .unwrap_or(targets.len());
+        targets.insert(pos, String::from("fa.tzf"));
+    }
+
+    let mut updates = Vec::new();
+    for file in targets {
+        let gz_name = format!("{file}.gz");
+        let Some(remote) = remote_entries.iter().find(|entry| entry.name == gz_name) else {
+            continue;
+        };
+        if !is_hex_sha(&remote.sha, 40) {
+            continue;
+        }
+        let local_sha = manifest
+            .files
+            .get(&file)
+            .map(|meta| meta.git_blob_sha.as_str())
+            .or_else(|| {
+                installed_files
+                    .iter()
+                    .any(|f| f == &file)
+                    .then(|| pinned_git_blob_sha(&file))
+                    .flatten()
+            });
+        if local_sha.is_none_or(|local| !local.eq_ignore_ascii_case(&remote.sha)) {
+            updates.push(ModelUpdateItem {
+                label: model_label(&file).to_owned(),
+                file,
+                size_bytes: remote.size,
+                remote_blob_sha: remote.sha.clone(),
+                commit: commit.to_owned(),
+                commit_date: commit_date.to_owned(),
+            });
+        }
+    }
+
+    ModelUpdateReport {
+        commit: commit.to_owned(),
+        commit_date: commit_date.to_owned(),
+        commit_summary: commit_summary.to_owned(),
+        updates,
+    }
+}
+
+pub fn check_model_updates(installed_files: &[String]) -> Result<ModelUpdateReport, String> {
+    let commit_bytes = crate::update::fetch_github_json(TINYASR_COMMIT_API_URL, 64 * 1024)?;
+    let commit_val: serde_json::Value = serde_json::from_slice(&commit_bytes)
+        .map_err(|e| format!("invalid tinyasr commit JSON: {e}"))?;
+    let commit = commit_val
+        .get("sha")
+        .and_then(|v| v.as_str())
+        .filter(|s| is_hex_sha(s, 40))
+        .ok_or_else(|| String::from("tinyasr commit metadata missing valid sha"))?
+        .to_owned();
+    let commit_date: String = commit_val["commit"]["committer"]["date"]
+        .as_str()
+        .or_else(|| commit_val["commit"]["author"]["date"].as_str())
+        .unwrap_or("")
+        .chars()
+        .take(10)
+        .collect();
+    let raw_msg = commit_val["commit"]["message"].as_str().unwrap_or("");
+    let first_line = raw_msg
+        .lines()
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or("")
+        .trim();
+    let commit_summary: String = if first_line.chars().count() > 80 {
+        format!("{}…", first_line.chars().take(79).collect::<String>())
+    } else {
+        first_line.to_owned()
+    };
+
+    let contents_url = format!("{TINYASR_CONTENTS_API_BASE}?ref={commit}");
+    let contents_bytes = crate::update::fetch_github_json(&contents_url, 256 * 1024)?;
+    let remote_entries: Vec<RemoteModelEntry> = serde_json::from_slice(&contents_bytes)
+        .map_err(|e| format!("invalid tinyasr models directory JSON: {e}"))?;
+
+    let manifest = load_manifest_from(&dir());
+    Ok(diff_model_updates(
+        &commit,
+        &commit_date,
+        &commit_summary,
+        &remote_entries,
+        installed_files,
+        &manifest,
+    ))
+}
+
+pub fn apply_model_updates(
+    updates: &[ModelUpdateItem],
+    vad_path: Option<&Path>,
+    asr_path: Option<&Path>,
+    progress: impl FnMut(usize, usize, &str, u64, u64),
+) -> Result<Vec<String>, String> {
+    apply_model_updates_in(&dir(), updates, vad_path, asr_path, progress)
+}
+
+fn apply_model_updates_in(
+    dest_dir: &Path,
+    updates: &[ModelUpdateItem],
+    vad_path: Option<&Path>,
+    asr_path: Option<&Path>,
+    mut progress: impl FnMut(usize, usize, &str, u64, u64),
+) -> Result<Vec<String>, String> {
+    for item in updates {
+        if !is_allowed_model_file(&item.file) {
+            return Err(format!("disallowed model file {:?}", item.file));
+        }
+        if !is_hex_sha(&item.commit, 40) {
+            return Err(format!("invalid commit hash for {}", item.file));
+        }
+        if !is_hex_sha(&item.remote_blob_sha, 40) {
+            return Err(format!("invalid Git blob hash for {}", item.file));
+        }
+    }
+
+    let mut manifest = load_manifest_from(dest_dir);
+    let mut vad_bytes: Option<Vec<u8>> = None;
+    let mut asr_bytes: Option<Vec<u8>> = None;
+    let mut updated = Vec::with_capacity(updates.len());
+    let total_files = updates.len();
+
+    for (idx, item) in updates.iter().enumerate() {
+        let url = format!("{TINYASR_RAW_BASE}/{}/models/{}.gz", item.commit, item.file);
+        let gz = http_get(&url, |got, total| {
+            progress(idx + 1, total_files, &item.file, got, total);
+        })?;
+        let actual_blob = git_blob_sha1_hex(&gz);
+        if !actual_blob.eq_ignore_ascii_case(&item.remote_blob_sha) {
+            return Err(format!(
+                "Git blob SHA-1 mismatch for {}: expected {}, got {actual_blob}",
+                item.file, item.remote_blob_sha
+            ));
+        }
+        let bytes = gunzip_with_limit(&gz, MAX_UNCOMPRESSED_BYTES)?;
+
+        if item.file.ends_with(".tzf") {
+            if vad_bytes.is_none()
+                && let Some(p) = vad_path
+                && let Ok(v) = fs::read(p)
+            {
+                vad_bytes = Some(v);
+            }
+            if let Some(vad) = vad_bytes.as_deref() {
+                let models = Models::load(tinyasr::Files { asr: &bytes, vad }).map_err(|e| {
+                    format!(
+                        "{} is incompatible with this Walkie build — check for a Walkie app update first ({e})",
+                        item.file
+                    )
+                })?;
+                if models.langs().is_empty() {
+                    return Err(format!("{} declares no languages", item.file));
+                }
+            }
+        } else if item.file == VAD_FILE {
+            if asr_bytes.is_none()
+                && let Some(p) = asr_path
+                && let Ok(a) = fs::read(p)
+            {
+                asr_bytes = Some(a);
+            }
+            if let Some(asr) = asr_bytes.as_deref() {
+                Models::load(tinyasr::Files { asr, vad: &bytes }).map_err(|e| {
+                    format!(
+                        "{} is incompatible with this Walkie build — check for a Walkie app update first ({e})",
+                        item.file
+                    )
+                })?;
+            }
+            vad_bytes = Some(bytes.clone());
+        } else if item.file == DETECTOR {
+            tinylid::Model::from_bytes(&bytes).map_err(|e| {
+                format!(
+                    "{} is incompatible with this Walkie build — check for a Walkie app update first ({e})",
+                    item.file
+                )
+            })?;
+        }
+
+        write_atomic(dest_dir, &item.file, &bytes)?;
+        manifest.files.insert(
+            item.file.clone(),
+            InstalledModelMeta {
+                git_blob_sha: item.remote_blob_sha.clone(),
+                commit: item.commit.clone(),
+                updated_at: item.commit_date.clone(),
+            },
+        );
+        save_manifest_to(dest_dir, &manifest)?;
+        updated.push(item.file.clone());
+    }
+
+    Ok(updated)
 }
 
 fn download(
@@ -560,6 +961,127 @@ pub fn sha256_hex(data: &[u8]) -> String {
         let _ = write!(&mut hex, "{word:08x}");
     }
     hex
+}
+
+struct Sha1Hasher {
+    h: [u32; 5],
+    buf: [u8; 64],
+    buf_len: usize,
+    total_len: u64,
+}
+
+impl Sha1Hasher {
+    fn new() -> Self {
+        Self {
+            h: [0x6745_2301, 0xefcd_ab89, 0x98ba_dcfe, 0x1032_5476, 0xc3d2_e1f0],
+            buf: [0u8; 64],
+            buf_len: 0,
+            total_len: 0,
+        }
+    }
+
+    fn process_block(h: &mut [u32; 5], block: &[u8; 64]) {
+        let mut w = [0u32; 80];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([
+                block[i * 4],
+                block[i * 4 + 1],
+                block[i * 4 + 2],
+                block[i * 4 + 3],
+            ]);
+        }
+        for i in 16..80 {
+            w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e] = *h;
+        for (i, &wi) in w.iter().enumerate() {
+            let (f, k) = match i {
+                0..=19 => ((b & c) | ((!b) & d), 0x5a82_7999u32),
+                20..=39 => (b ^ c ^ d, 0x6ed9_eba1u32),
+                40..=59 => ((b & c) | (b & d) | (c & d), 0x8f1b_bcdcu32),
+                _ => (b ^ c ^ d, 0xca62_c1d6u32),
+            };
+            let temp = a
+                .rotate_left(5)
+                .wrapping_add(f)
+                .wrapping_add(e)
+                .wrapping_add(k)
+                .wrapping_add(wi);
+            e = d;
+            d = c;
+            c = b.rotate_left(30);
+            b = a;
+            a = temp;
+        }
+        h[0] = h[0].wrapping_add(a);
+        h[1] = h[1].wrapping_add(b);
+        h[2] = h[2].wrapping_add(c);
+        h[3] = h[3].wrapping_add(d);
+        h[4] = h[4].wrapping_add(e);
+    }
+
+    fn update(&mut self, mut data: &[u8]) {
+        self.total_len = self.total_len.wrapping_add(data.len() as u64);
+        if self.buf_len > 0 {
+            let take = (64 - self.buf_len).min(data.len());
+            self.buf[self.buf_len..self.buf_len + take].copy_from_slice(&data[..take]);
+            self.buf_len += take;
+            data = &data[take..];
+            if self.buf_len == 64 {
+                let block = self.buf;
+                Self::process_block(&mut self.h, &block);
+                self.buf_len = 0;
+            }
+        }
+        while data.len() >= 64 {
+            let block: &[u8; 64] = data[..64].try_into().expect("64-byte chunk");
+            Self::process_block(&mut self.h, block);
+            data = &data[64..];
+        }
+        if !data.is_empty() {
+            self.buf[..data.len()].copy_from_slice(data);
+            self.buf_len = data.len();
+        }
+    }
+
+    fn finalize_hex(mut self) -> String {
+        let bit_len = self.total_len.wrapping_mul(8);
+        self.buf[self.buf_len] = 0x80;
+        self.buf_len += 1;
+        if self.buf_len > 56 {
+            self.buf[self.buf_len..64].fill(0);
+            let block = self.buf;
+            Self::process_block(&mut self.h, &block);
+            self.buf_len = 0;
+        }
+        self.buf[self.buf_len..56].fill(0);
+        self.buf[56..64].copy_from_slice(&bit_len.to_be_bytes());
+        let block = self.buf;
+        Self::process_block(&mut self.h, &block);
+
+        let mut hex = String::with_capacity(40);
+        for word in self.h {
+            use std::fmt::Write;
+            let _ = write!(&mut hex, "{word:08x}");
+        }
+        hex
+    }
+}
+
+/// Pure-Rust RFC 3174 SHA-1 returning lowercase 40-char hex (zero extra deps).
+pub fn sha1_hex(data: &[u8]) -> String {
+    let mut h = Sha1Hasher::new();
+    h.update(data);
+    h.finalize_hex()
+}
+
+/// Pure-Rust Git blob SHA-1 (`SHA1("blob <len>\0" || data)`) returning lowercase 40-char hex.
+pub fn git_blob_sha1_hex(data: &[u8]) -> String {
+    let mut h = Sha1Hasher::new();
+    let header = format!("blob {}\0", data.len());
+    h.update(header.as_bytes());
+    h.update(data);
+    h.finalize_hex()
 }
 
 // ---------------------------------------------------------------------------
@@ -922,6 +1444,8 @@ mod tests {
 
         fs::write(user.join("zh.tzf"), b"not-a-real-model").unwrap();
         fs::write(user.join("en-es-it-pt.tzf"), b"not-a-real-model").unwrap();
+        fs::write(bundled.join("fa.tzf"), b"not-a-real-model").unwrap();
+        fs::write(bundled.join("en-ru-uk.tzf"), b"not-a-real-model").unwrap();
         fs::write(bundled.join("en-fa.tzf"), b"not-a-real-model").unwrap();
         fs::write(bundled.join("silero_vad.onnx"), b"not-a-real-vad").unwrap();
 
@@ -937,8 +1461,155 @@ mod tests {
             pools.pack_for_installed("en", "en-es-it-pt.tzf").map(|p| p.file),
             Some("en-es-it-pt.tzf")
         );
-        // When active pack does not support "en", pick an installed English pack.
-        assert_eq!(pools.pack_for_installed("en", "zh.tzf").map(|p| p.file), Some("en-fa.tzf"));
+        // When active pack does not support "en", pick an installed English pack (en-ru-uk first).
+        assert_eq!(pools.pack_for_installed("en", "zh.tzf").map(|p| p.file), Some("en-ru-uk.tzf"));
+        // When legacy en-fa.tzf is active and fa.tzf is installed, upgrade Persian to fa.tzf.
+        assert_eq!(pools.pack_for_installed("fa", "en-fa.tzf").map(|p| p.file), Some("fa.tzf"));
+        assert_eq!(pools.start_pack(Some("en-fa.tzf")).map(|p| p.file), Some("fa.tzf"));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn sha1_and_git_blob_sha1_match_standard_vectors() {
+        assert_eq!(sha1_hex(b""), "da39a3ee5e6b4b0d3255bfef95601890afd80709");
+        assert_eq!(sha1_hex(b"abc"), "a9993e364706816aba3e25717850c26c9cd0d89d");
+        assert_eq!(
+            git_blob_sha1_hex(b"what is up, doc?"),
+            "bd9dbf5aae1a3862dd1526723246b20206e5fc37"
+        );
+    }
+
+    #[test]
+    fn diff_model_updates_detects_changed_blobs_and_legacy_persian_upgrade() {
+        let fa_pin = pinned_git_blob_sha("fa.tzf").unwrap().to_owned();
+        let new_fa = "1111111111111111111111111111111111111111".to_owned();
+        let remote = vec![
+            RemoteModelEntry { name: "fa.tzf.gz".into(), size: 35_815_700, sha: new_fa.clone() },
+            RemoteModelEntry {
+                name: "en-ru-uk.tzf.gz".into(),
+                size: 33_400_935,
+                sha: pinned_git_blob_sha("en-ru-uk.tzf").unwrap().to_owned(),
+            },
+            RemoteModelEntry {
+                name: "silero_vad.onnx.gz".into(),
+                size: 1_936_861,
+                sha: pinned_git_blob_sha("silero_vad.onnx").unwrap().to_owned(),
+            },
+            RemoteModelEntry {
+                name: "tinylid.bin.gz".into(),
+                size: 3_878_012,
+                sha: pinned_git_blob_sha("tinylid.bin").unwrap().to_owned(),
+            },
+        ];
+        let installed = vec![
+            "fa.tzf".into(),
+            "en-ru-uk.tzf".into(),
+            "silero_vad.onnx".into(),
+            "tinylid.bin".into(),
+        ];
+        let report = diff_model_updates(
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "2026-12-15",
+            "updated Persian",
+            &remote,
+            &installed,
+            &ModelManifest::default(),
+        );
+        assert_eq!(report.updates.len(), 1);
+        assert_eq!(report.updates[0].file, "fa.tzf");
+        assert_eq!(report.updates[0].remote_blob_sha, new_fa);
+
+        // Once manifest records the new SHA, no updates are pending.
+        let mut manifest = ModelManifest::default();
+        manifest.files.insert(
+            "fa.tzf".into(),
+            InstalledModelMeta {
+                git_blob_sha: new_fa,
+                commit: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+                updated_at: "2026-12-15".into(),
+            },
+        );
+        let clean = diff_model_updates(
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "2026-12-15",
+            "updated Persian",
+            &remote,
+            &installed,
+            &manifest,
+        );
+        assert!(clean.updates.is_empty());
+
+        // Legacy user with only en-fa.tzf is offered fa.tzf even when fa.tzf blob matches pinned.
+        let remote_legacy = vec![RemoteModelEntry {
+            name: "fa.tzf.gz".into(),
+            size: 35_815_700,
+            sha: fa_pin,
+        }];
+        let legacy_report = diff_model_updates(
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "2026-12-15",
+            "updated Persian",
+            &remote_legacy,
+            &["en-fa.tzf".into()],
+            &ModelManifest::default(),
+        );
+        assert_eq!(legacy_report.updates.len(), 1);
+        assert_eq!(legacy_report.updates[0].file, "fa.tzf");
+    }
+
+    #[test]
+    fn apply_model_updates_rejects_disallowed_file_and_bad_hashes() {
+        let root = temp_dir("apply_reject");
+        let bad_file = ModelUpdateItem {
+            file: "../evil.tzf".into(),
+            label: "Evil".into(),
+            size_bytes: 10,
+            remote_blob_sha: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+            commit: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into(),
+            commit_date: "2026-12-15".into(),
+        };
+        assert!(apply_model_updates_in(&root, &[bad_file], None, None, |_, _, _, _, _| {}).is_err());
+
+        let bad_sha = ModelUpdateItem {
+            file: "fa.tzf".into(),
+            label: "Persian".into(),
+            size_bytes: 10,
+            remote_blob_sha: "not-a-40-char-sha".into(),
+            commit: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into(),
+            commit_date: "2026-12-15".into(),
+        };
+        assert!(apply_model_updates_in(&root, &[bad_sha], None, None, |_, _, _, _, _| {}).is_err());
+
+        let bad_commit = ModelUpdateItem {
+            file: "fa.tzf".into(),
+            label: "Persian".into(),
+            size_bytes: 10,
+            remote_blob_sha: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+            commit: "main".into(),
+            commit_date: "2026-12-15".into(),
+        };
+        assert!(apply_model_updates_in(&root, &[bad_commit], None, None, |_, _, _, _, _| {}).is_err());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn manifest_round_trip_and_atomic_write() {
+        let root = temp_dir("manifest");
+        assert!(load_manifest_from(&root).files.is_empty());
+        record_manifest_entry(
+            &root,
+            "fa.tzf",
+            "548616f1c77cf1bc24e23b851b1d4f83310f2871",
+            TINYASR_COMMIT,
+            "2026-12-14",
+        )
+        .unwrap();
+        assert!(!root.join("manifest.json.part").exists());
+        let loaded = load_manifest_from(&root);
+        let entry = loaded.files.get("fa.tzf").unwrap();
+        assert_eq!(entry.git_blob_sha, "548616f1c77cf1bc24e23b851b1d4f83310f2871");
+        assert_eq!(entry.commit, TINYASR_COMMIT);
+        assert_eq!(entry.updated_at, "2026-12-14");
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -987,6 +1658,27 @@ mod tests {
         eprintln!("tinylid: {top:?}");
         assert_eq!(top[0].0, "en", "English must be first: {top:?}");
         assert!(top[0].1 > 0.6, "and it must be sure: {top:?}");
-        assert_eq!(pack_for(&top[0].0).map(|p| p.file), Some("en-fa.tzf"));
+        assert_eq!(pack_for(&top[0].0).map(|p| p.file), Some("en-ru-uk.tzf"));
+    }
+
+    #[test]
+    #[ignore = "needs local models/ files; run with --ignored"]
+    fn local_starter_models_load_cleanly() {
+        let dir = Path::new("models");
+        let vad = dir.join(VAD_FILE);
+        assert!(vad.exists(), "missing {}", vad.display());
+
+        let (_, fa_stats) = engine::load_models_at(&dir.join("fa.tzf"), &vad).expect("fa.tzf loads");
+        assert_eq!(fa_stats.langs, vec![String::from("fa")]);
+
+        let (_, en_stats) =
+            engine::load_models_at(&dir.join("en-ru-uk.tzf"), &vad).expect("en-ru-uk.tzf loads");
+        assert_eq!(
+            en_stats.langs,
+            vec![String::from("en"), String::from("ru"), String::from("uk")]
+        );
+
+        let detector = Detector::load(&dir.join(DETECTOR)).expect("tinylid.bin loads");
+        let _ = detector.top(&vec![0.0f32; 16_000], 3);
     }
 }

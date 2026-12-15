@@ -57,8 +57,9 @@ chmod +x "$APP/Contents/MacOS/Walkie"
 cp "$ROOT/macos/Info.plist" "$APP/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $SHORT_VERSION" "$APP/Contents/Info.plist"
 
-# Bundle starter models (en-fa.tzf, silero_vad.onnx, tinylid.bin).
-cp "$MODELS_DIR/en-fa.tzf"       "$APP/Contents/Resources/models/"
+# Bundle starter models (fa.tzf, en-ru-uk.tzf, silero_vad.onnx, tinylid.bin).
+cp "$MODELS_DIR/fa.tzf"          "$APP/Contents/Resources/models/"
+cp "$MODELS_DIR/en-ru-uk.tzf"    "$APP/Contents/Resources/models/"
 cp "$MODELS_DIR/silero_vad.onnx" "$APP/Contents/Resources/models/"
 cp "$MODELS_DIR/tinylid.bin"     "$APP/Contents/Resources/models/"
 

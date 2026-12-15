@@ -152,6 +152,8 @@ pub enum Cmd {
     },
     ClearAiActivity,
     CheckUpdates,
+    CheckModelUpdates,
+    UpdateModels,
 }
 
 /// One completed utterance row (legacy compact view for Windows Log list).
@@ -206,6 +208,10 @@ pub struct View {
     pub hands_free_double_tap: bool,
     pub sound_cues: bool,
     pub update_status: Option<String>,
+    pub updated_builtins: Vec<String>,
+    pub model_update_status: Option<String>,
+    pub model_updates_ready: usize,
+    pub model_updating: bool,
     pub device: Option<String>,
     pub devices: Vec<String>,
 }
@@ -228,6 +234,18 @@ pub enum Event {
     },
     /// Result of an on-demand GitHub Releases update check.
     UpdateChecked(Result<crate::update::UpdateCheck, String>),
+    /// Result of an on-demand GitHub `dkaraush/tinyasr` model update check.
+    ModelUpdatesChecked(Result<crate::langs::ModelUpdateReport, String>),
+    /// Download progress while updating one or more speech models.
+    ModelUpdateProgress {
+        index: usize,
+        total: usize,
+        file: String,
+        got: u64,
+        bytes_total: u64,
+    },
+    /// Completion of applying verified model updates.
+    ModelsUpdated(Result<Vec<String>, String>),
     /// Result of an interactive "Test Connection" check for Custom AI Polish.
     AiTested(Result<String, String>),
     Translated(u64, Result<String, String>),

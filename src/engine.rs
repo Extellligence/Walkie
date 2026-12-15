@@ -52,7 +52,7 @@ pub fn load_models_at(
                 "model file not found: {}\n  \
                  fetch the model files once with:\n  \
                  powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/fetch_models.ps1\n  \
-                 (en-fa.tzf is shipped gzipped — it must be decompressed to this path)",
+                 (fa.tzf is shipped gzipped — it must be decompressed to this path)",
                 p.display()
             ));
         }

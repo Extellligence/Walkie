@@ -77,6 +77,7 @@ Strictly **off by default**. Walkie's offline `Clean` engine already fixes Persi
 
 - **History:** Enabling disk storage only affects future dictations. Earlier session-only text stays off disk.
 - **Smart Text:** On Windows, use **Add rule** for vocabulary replacements or **Add snippet** to expand a spoken phrase into longer text.
+- **Speech models &amp; 1-click updates (`Settings → Check Model Updates`):** Bundled Persian v2 (`fa.tzf`) + English (`en-ru-uk.tzf`) + updated `tinylid.bin`, with verified GitHub model updates and zero-restart hot reload.
 
 - **Supported triggers (macOS &amp; Windows):** Any single keyboard key (`Fn`, `RightCtrl`, `RightOpt`, `PgUp`/`PgDn`, `F1–F24`, …), modifier chords, and side mouse buttons (`Mouse3`–`Mouse5`). Press `Esc` anytime to cancel.
 - **CLI flags:** Run `Walkie --help` for optional overrides (`--chord`, `--mode`, `--device`, `--dry-run`, `--background`).
@@ -96,7 +97,7 @@ Strictly **off by default**. Walkie's offline `Clean` engine already fixes Persi
 bash tools/fetch-models.sh
 MACOSX_DEPLOYMENT_TARGET=13.0 cargo build --release --bin Walkie
 cargo test --release --lib
-VERSION=v0.3.2 bash tools/bundle-macos.sh
+VERSION=v0.3.3 bash tools/bundle-macos.sh
 ```
 
 **Windows (x64):**

@@ -225,6 +225,10 @@ pub struct View {
     pub ai_activity: Vec<AiActivityEntry>,
     pub ai_activity_stats: AiActivityStats,
     pub update_status: Option<String>,
+    pub updated_builtins: Vec<String>,
+    pub model_update_status: Option<String>,
+    pub model_updates_ready: usize,
+    pub model_updating: bool,
 }
 
 #[derive(Clone)]
@@ -276,6 +280,10 @@ impl Default for View {
             ai_activity: Vec::new(),
             ai_activity_stats: AiActivityStats::default(),
             update_status: None,
+            updated_builtins: Vec::new(),
+            model_update_status: None,
+            model_updates_ready: 0,
+            model_updating: false,
         }
     }
 }
@@ -595,6 +603,8 @@ enum Zone {
     DeliveryMode(usize),
     Theme(usize),
     CheckUpdates,
+    CheckModelUpdates,
+    UpdateModels,
     Quit,
 }
 
@@ -1005,30 +1015,30 @@ fn zones(m: &Model, view: &View) -> Vec<(Zone, RECT)> {
         Page::Settings => {
             out.push((Zone::Quit, rect(dpi, x0 + pw - 108, y0, x0 + pw, y0 + 28)));
             // Card 1: Shortcut & Mic (2-row layout matching macOS)
-            let c1 = y0 + 36;
-            out.push((Zone::Edit(EditField::SetChord), rect(dpi, x0 + 124, c1 + 32, x0 + pw - 266, c1 + 60)));
-            out.push((Zone::SetRecordShortcut, rect(dpi, x0 + pw - 258, c1 + 32, x0 + pw - 108, c1 + 60)));
-            out.push((Zone::SetApplyShortcut, rect(dpi, x0 + pw - 100, c1 + 32, x0 + pw - 16, c1 + 60)));
-            out.push((Zone::SetPresetCycle, rect(dpi, x0 + 124, c1 + 68, x0 + 468, c1 + 96)));
-            out.push((Zone::SetMicCycle, rect(dpi, x0 + 578, c1 + 68, x0 + pw - 16, c1 + 96)));
+            let c1 = y0 + 34;
+            out.push((Zone::Edit(EditField::SetChord), rect(dpi, x0 + 124, c1 + 30, x0 + pw - 266, c1 + 58)));
+            out.push((Zone::SetRecordShortcut, rect(dpi, x0 + pw - 258, c1 + 30, x0 + pw - 108, c1 + 58)));
+            out.push((Zone::SetApplyShortcut, rect(dpi, x0 + pw - 100, c1 + 30, x0 + pw - 16, c1 + 58)));
+            out.push((Zone::SetPresetCycle, rect(dpi, x0 + 124, c1 + 66, x0 + 468, c1 + 94)));
+            out.push((Zone::SetMicCycle, rect(dpi, x0 + 578, c1 + 66, x0 + pw - 16, c1 + 94)));
             // Card 2: Dictation & Delivery
-            let c2 = y0 + 168;
-            out.push((Zone::HandsFree, rect(dpi, x0 + pw - 58, c2 + 38, x0 + pw - 16, c2 + 60)));
-            out.push((Zone::SoundCues, rect(dpi, x0 + pw - 58, c2 + 72, x0 + pw - 16, c2 + 94)));
-            out.push((Zone::Live, rect(dpi, x0 + pw - 58, c2 + 106, x0 + pw - 16, c2 + 128)));
+            let c2 = y0 + 162;
+            out.push((Zone::HandsFree, rect(dpi, x0 + pw - 58, c2 + 34, x0 + pw - 16, c2 + 56)));
+            out.push((Zone::SoundCues, rect(dpi, x0 + pw - 58, c2 + 66, x0 + pw - 16, c2 + 88)));
+            out.push((Zone::Live, rect(dpi, x0 + pw - 58, c2 + 98, x0 + pw - 16, c2 + 120)));
             for i in 0..2 {
                 out.push((
                     Zone::DeliveryMode(i),
-                    seg_item_rect(dpi, x0 + pw - 336, c2 + 138, 320, 28, 2, i),
+                    seg_item_rect(dpi, x0 + pw - 336, c2 + 132, 320, 28, 2, i),
                 ));
             }
             // Card 3: Appearance, Active Tray Icon Color & Updates
-            let c3 = y0 + 354;
-            out.push((Zone::Autostart, rect(dpi, x0 + pw - 58, c3 + 38, x0 + pw - 16, c3 + 60)));
+            let c3 = y0 + 338;
+            out.push((Zone::Autostart, rect(dpi, x0 + pw - 58, c3 + 32, x0 + pw - 16, c3 + 54)));
             for i in 0..3 {
                 out.push((
                     Zone::Theme(i),
-                    seg_item_rect(dpi, x0 + pw - 276, c3 + 72, 260, 28, 3, i),
+                    seg_item_rect(dpi, x0 + pw - 276, c3 + 66, 260, 28, 3, i),
                 ));
             }
             let sw_count = config::ACTIVE_ICON_PRESETS.len() as i32;
@@ -1037,9 +1047,15 @@ fn zones(m: &Model, view: &View) -> Vec<(Zone, RECT)> {
             let sw_w = (pw - sw_start - 16 - (sw_count - 1) * sw_gap) / sw_count;
             for i in 0..config::ACTIVE_ICON_PRESETS.len() {
                 let sx = x0 + sw_start + (i as i32) * (sw_w + sw_gap);
-                out.push((Zone::SetIconColor(i), rect(dpi, sx, c3 + 112, sx + sw_w, c3 + 140)));
+                out.push((Zone::SetIconColor(i), rect(dpi, sx, c3 + 106, sx + sw_w, c3 + 134)));
             }
-            out.push((Zone::CheckUpdates, rect(dpi, x0 + 16, c3 + 154, x0 + 172, c3 + 182)));
+            out.push((Zone::CheckUpdates, rect(dpi, x0 + 16, c3 + 146, x0 + 172, c3 + 174)));
+            if !view.model_updating && view.download.is_none() {
+                out.push((Zone::CheckModelUpdates, rect(dpi, x0 + 16, c3 + 188, x0 + 172, c3 + 216)));
+                if view.model_updates_ready > 0 {
+                    out.push((Zone::UpdateModels, rect(dpi, x0 + pw - 142, c3 + 188, x0 + pw - 16, c3 + 216)));
+                }
+            }
         }
     }
     out
@@ -2134,6 +2150,22 @@ fn act(m: &mut Model, zone: Zone) -> bool {
             }
         }
         Zone::CheckUpdates => send(Cmd::CheckUpdates),
+        Zone::CheckModelUpdates => {
+            let v = lock_view();
+            let ok = !v.model_updating && v.download.is_none();
+            drop(v);
+            if ok {
+                send(Cmd::CheckModelUpdates);
+            }
+        }
+        Zone::UpdateModels => {
+            let v = lock_view();
+            let ok = v.model_updates_ready > 0 && !v.model_updating && v.download.is_none();
+            drop(v);
+            if ok {
+                send(Cmd::UpdateModels);
+            }
+        }
         Zone::Quit => send(Cmd::Quit),
     }
     false
@@ -3197,8 +3229,15 @@ fn draw_languages(m: &Model, c: &Canvas, p: &Palette, view: &View) {
                 c.round(&rect(dpi, x0 + pw - 156, top + 39, x0 + pw - 156 + done_w, top + 44), px(2, dpi) as f32, Some(p.accent_fill), None);
             }
         } else if installed {
+            let status_txt = if removable {
+                "Installed"
+            } else if view.updated_builtins.iter().any(|f| f == pack.file) {
+                "Updated"
+            } else {
+                "Built-in"
+            };
             c.text(
-                if removable { "Installed" } else { "Built-in" },
+                status_txt,
                 &rect(dpi, x0 + pw - 256, top + 20, x0 + pw - 126, top + 40),
                 f.small_bold.as_ref(),
                 p.ready_text,
@@ -3385,12 +3424,12 @@ fn draw_settings(m: &Model, c: &Canvas, p: &Palette, view: &View) {
     draw_button(c, p, dpi, x0 + pw - 108, y0, x0 + pw, y0 + 28, "Quit Walkie", f.small_bold.as_ref(), Kind::DangerGhost, m.hover == Some(Zone::Quit));
 
     // Card 1: Shortcut & Microphone (2-row layout matching macOS)
-    let c1 = y0 + 36;
-    draw_surface_card(c, p, dpi, x0, c1, x0 + pw, c1 + 122);
+    let c1 = y0 + 34;
+    draw_surface_card(c, p, dpi, x0, c1, x0 + pw, c1 + 120);
     c.text("SHORTCUT & MICROPHONE", &rect(dpi, x0 + 16, c1 + 10, x0 + 300, c1 + 26), f.overline.as_ref(), p.accent_text, Align::Left);
-    c.text("Hold-to-Talk", &rect(dpi, x0 + 16, c1 + 34, x0 + 120, c1 + 58), f.small_bold.as_ref(), p.text_primary, Align::Left);
+    c.text("Hold-to-Talk", &rect(dpi, x0 + 16, c1 + 32, x0 + 120, c1 + 56), f.small_bold.as_ref(), p.text_primary, Align::Left);
     let chord_val = if m.chord_loaded.is_some() { m.chord_draft.as_str() } else { view.chord.as_str() };
-    draw_input_box(c, p, f, dpi, x0 + 124, c1 + 32, x0 + pw - 266, c1 + 60, chord_val, "Ctrl+Alt+D", m.focus == Some(EditField::SetChord), false);
+    draw_input_box(c, p, f, dpi, x0 + 124, c1 + 30, x0 + pw - 266, c1 + 58, chord_val, "Ctrl+Alt+D", m.focus == Some(EditField::SetChord), false);
     let recording_main = m.capture_target == Some(CaptureTarget::HoldToTalk);
     let rec_lbl = if recording_main { "Press key… (Esc)" } else { "Record Shortcut…" };
     draw_button(
@@ -3398,55 +3437,55 @@ fn draw_settings(m: &Model, c: &Canvas, p: &Palette, view: &View) {
         p,
         dpi,
         x0 + pw - 258,
-        c1 + 32,
+        c1 + 30,
         x0 + pw - 108,
-        c1 + 60,
+        c1 + 58,
         rec_lbl,
         f.small_bold.as_ref(),
         if recording_main { Kind::Primary } else { Kind::Quiet },
         m.hover == Some(Zone::SetRecordShortcut),
     );
-    draw_button(c, p, dpi, x0 + pw - 100, c1 + 32, x0 + pw - 16, c1 + 60, "Apply", f.small_bold.as_ref(), Kind::Primary, m.hover == Some(Zone::SetApplyShortcut));
+    draw_button(c, p, dpi, x0 + pw - 100, c1 + 30, x0 + pw - 16, c1 + 58, "Apply", f.small_bold.as_ref(), Kind::Primary, m.hover == Some(Zone::SetApplyShortcut));
 
-    c.text("Quick preset", &rect(dpi, x0 + 16, c1 + 70, x0 + 120, c1 + 94), f.small_bold.as_ref(), p.text_primary, Align::Left);
+    c.text("Quick preset", &rect(dpi, x0 + 16, c1 + 68, x0 + 120, c1 + 92), f.small_bold.as_ref(), p.text_primary, Align::Left);
     let preset_lbl = WIN_SHORTCUT_PRESETS
         .iter()
         .find(|(lbl, cfg)| lbl.eq_ignore_ascii_case(chord_val.trim()) || cfg.eq_ignore_ascii_case(chord_val.trim()))
         .map(|(lbl, _)| format!("{lbl}  (cycle presets) ▾"))
         .unwrap_or_else(|| String::from("Choose a preset shortcut… ▾"));
-    draw_button(c, p, dpi, x0 + 124, c1 + 68, x0 + 468, c1 + 96, &preset_lbl, f.small_bold.as_ref(), Kind::Quiet, m.hover == Some(Zone::SetPresetCycle));
-    c.text("Microphone", &rect(dpi, x0 + 484, c1 + 70, x0 + 572, c1 + 94), f.small_bold.as_ref(), p.text_primary, Align::Left);
+    draw_button(c, p, dpi, x0 + 124, c1 + 66, x0 + 468, c1 + 94, &preset_lbl, f.small_bold.as_ref(), Kind::Quiet, m.hover == Some(Zone::SetPresetCycle));
+    c.text("Microphone", &rect(dpi, x0 + 484, c1 + 68, x0 + 572, c1 + 92), f.small_bold.as_ref(), p.text_primary, Align::Left);
     let mic_lbl = view.device.as_deref().unwrap_or("System Default");
     let mic_btn_txt = format!("{} ▾", if mic_lbl.chars().count() > 28 { format!("{}…", mic_lbl.chars().take(27).collect::<String>()) } else { mic_lbl.to_owned() });
-    draw_button(c, p, dpi, x0 + 578, c1 + 68, x0 + pw - 16, c1 + 96, &mic_btn_txt, f.small_bold.as_ref(), Kind::Quiet, m.hover == Some(Zone::SetMicCycle));
+    draw_button(c, p, dpi, x0 + 578, c1 + 66, x0 + pw - 16, c1 + 94, &mic_btn_txt, f.small_bold.as_ref(), Kind::Quiet, m.hover == Some(Zone::SetMicCycle));
     let hint_txt = m
         .chord_hint
         .as_deref()
         .unwrap_or("Click Record Shortcut, pick a preset (RightCtrl / PgDn / Mouse4), or type a chord and click Apply.");
     let hint_col = if recording_main { p.accent_text } else { p.text_secondary };
-    c.text(hint_txt, &rect(dpi, x0 + 16, c1 + 100, x0 + pw - 16, c1 + 116), f.tiny.as_ref(), hint_col, Align::Left);
+    c.text(hint_txt, &rect(dpi, x0 + 16, c1 + 98, x0 + pw - 16, c1 + 114), f.tiny.as_ref(), hint_col, Align::Left);
 
     // Card 2: Dictation & Delivery
-    let c2 = y0 + 168;
-    draw_surface_card(c, p, dpi, x0, c2, x0 + pw, c2 + 176);
-    c.round(&rect(dpi, x0 + 16, c2 + 66, x0 + pw - 16, c2 + 67), 0.0, Some(p.hairline), None);
-    c.round(&rect(dpi, x0 + 16, c2 + 100, x0 + pw - 16, c2 + 101), 0.0, Some(p.hairline), None);
-    c.round(&rect(dpi, x0 + 16, c2 + 134, x0 + pw - 16, c2 + 135), 0.0, Some(p.hairline), None);
+    let c2 = y0 + 162;
+    draw_surface_card(c, p, dpi, x0, c2, x0 + pw, c2 + 168);
+    c.round(&rect(dpi, x0 + 16, c2 + 60, x0 + pw - 16, c2 + 61), 0.0, Some(p.hairline), None);
+    c.round(&rect(dpi, x0 + 16, c2 + 92, x0 + pw - 16, c2 + 93), 0.0, Some(p.hairline), None);
+    c.round(&rect(dpi, x0 + 16, c2 + 124, x0 + pw - 16, c2 + 125), 0.0, Some(p.hairline), None);
     c.text("DICTATION & DELIVERY", &rect(dpi, x0 + 16, c2 + 10, x0 + 300, c2 + 26), f.overline.as_ref(), p.accent_text, Align::Left);
-    c.text("Double-tap shortcut to latch Hands-Free mode (Esc cancels)", &rect(dpi, x0 + 16, c2 + 38, x0 + pw - 74, c2 + 60), f.body.as_ref(), p.text_primary, Align::Left);
-    draw_switch(c, p, dpi, x0 + pw - 58, c2 + 38, view.hands_free, m.hover == Some(Zone::HandsFree), true);
-    c.text("Play subtle sound cues on start / hands-free / finish / cancel", &rect(dpi, x0 + 16, c2 + 72, x0 + pw - 74, c2 + 94), f.body.as_ref(), p.text_primary, Align::Left);
-    draw_switch(c, p, dpi, x0 + pw - 58, c2 + 72, view.sound_cues, m.hover == Some(Zone::SoundCues), true);
-    c.text("Show live preview card while speaking", &rect(dpi, x0 + 16, c2 + 106, x0 + pw - 74, c2 + 128), f.body.as_ref(), p.text_primary, Align::Left);
-    draw_switch(c, p, dpi, x0 + pw - 58, c2 + 106, view.live, m.hover == Some(Zone::Live), true);
-    c.text("Text delivery", &rect(dpi, x0 + 16, c2 + 140, x0 + 220, c2 + 164), f.body_bold.as_ref(), p.text_primary, Align::Left);
+    c.text("Double-tap shortcut to latch Hands-Free mode (Esc cancels)", &rect(dpi, x0 + 16, c2 + 34, x0 + pw - 74, c2 + 56), f.body.as_ref(), p.text_primary, Align::Left);
+    draw_switch(c, p, dpi, x0 + pw - 58, c2 + 34, view.hands_free, m.hover == Some(Zone::HandsFree), true);
+    c.text("Play subtle sound cues on start / hands-free / finish / cancel", &rect(dpi, x0 + 16, c2 + 66, x0 + pw - 74, c2 + 88), f.body.as_ref(), p.text_primary, Align::Left);
+    draw_switch(c, p, dpi, x0 + pw - 58, c2 + 66, view.sound_cues, m.hover == Some(Zone::SoundCues), true);
+    c.text("Show live preview card while speaking", &rect(dpi, x0 + 16, c2 + 98, x0 + pw - 74, c2 + 120), f.body.as_ref(), p.text_primary, Align::Left);
+    draw_switch(c, p, dpi, x0 + pw - 58, c2 + 98, view.live, m.hover == Some(Zone::Live), true);
+    c.text("Text delivery", &rect(dpi, x0 + 16, c2 + 134, x0 + 220, c2 + 158), f.body_bold.as_ref(), p.text_primary, Align::Left);
     draw_segmented(
         c,
         p,
         f,
         dpi,
         x0 + pw - 336,
-        c2 + 138,
+        c2 + 132,
         320,
         28,
         &["Direct Type", "Clipboard Paste"],
@@ -3457,22 +3496,23 @@ fn draw_settings(m: &Model, c: &Canvas, p: &Palette, view: &View) {
     );
 
     // Card 3: Appearance, Active Tray Icon Color & Updates
-    let c3 = y0 + 354;
-    draw_surface_card(c, p, dpi, x0, c3, x0 + pw, c3 + 194);
-    c.round(&rect(dpi, x0 + 16, c3 + 66, x0 + pw - 16, c3 + 67), 0.0, Some(p.hairline), None);
-    c.round(&rect(dpi, x0 + 16, c3 + 106, x0 + pw - 16, c3 + 107), 0.0, Some(p.hairline), None);
-    c.round(&rect(dpi, x0 + 16, c3 + 146, x0 + pw - 16, c3 + 147), 0.0, Some(p.hairline), None);
-    c.text("APPEARANCE, TRAY ICON & UPDATES", &rect(dpi, x0 + 16, c3 + 12, x0 + 360, c3 + 28), f.overline.as_ref(), p.accent_text, Align::Left);
-    c.text("Start Walkie with Windows", &rect(dpi, x0 + 16, c3 + 38, x0 + pw - 74, c3 + 60), f.body.as_ref(), p.text_primary, Align::Left);
-    draw_switch(c, p, dpi, x0 + pw - 58, c3 + 38, view.autostart, m.hover == Some(Zone::Autostart), true);
-    c.text("Appearance", &rect(dpi, x0 + 16, c3 + 74, x0 + 220, c3 + 98), f.body_bold.as_ref(), p.text_primary, Align::Left);
+    let c3 = y0 + 338;
+    draw_surface_card(c, p, dpi, x0, c3, x0 + pw, c3 + 226);
+    c.round(&rect(dpi, x0 + 16, c3 + 60, x0 + pw - 16, c3 + 61), 0.0, Some(p.hairline), None);
+    c.round(&rect(dpi, x0 + 16, c3 + 100, x0 + pw - 16, c3 + 101), 0.0, Some(p.hairline), None);
+    c.round(&rect(dpi, x0 + 16, c3 + 140, x0 + pw - 16, c3 + 141), 0.0, Some(p.hairline), None);
+    c.round(&rect(dpi, x0 + 16, c3 + 180, x0 + pw - 16, c3 + 181), 0.0, Some(p.hairline), None);
+    c.text("APPEARANCE, TRAY ICON & UPDATES", &rect(dpi, x0 + 16, c3 + 10, x0 + 360, c3 + 26), f.overline.as_ref(), p.accent_text, Align::Left);
+    c.text("Start Walkie with Windows", &rect(dpi, x0 + 16, c3 + 32, x0 + pw - 74, c3 + 54), f.body.as_ref(), p.text_primary, Align::Left);
+    draw_switch(c, p, dpi, x0 + pw - 58, c3 + 32, view.autostart, m.hover == Some(Zone::Autostart), true);
+    c.text("Appearance", &rect(dpi, x0 + 16, c3 + 68, x0 + 220, c3 + 92), f.body_bold.as_ref(), p.text_primary, Align::Left);
     draw_segmented(
         c,
         p,
         f,
         dpi,
         x0 + pw - 276,
-        c3 + 72,
+        c3 + 66,
         260,
         28,
         &["System", "Light", "Dark"],
@@ -3482,7 +3522,7 @@ fn draw_settings(m: &Model, c: &Canvas, p: &Palette, view: &View) {
             ThemeMode::Dark => 2,
         },
     );
-    c.text("Active icon color", &rect(dpi, x0 + 16, c3 + 114, x0 + 180, c3 + 138), f.body_bold.as_ref(), p.text_primary, Align::Left);
+    c.text("Active icon color", &rect(dpi, x0 + 16, c3 + 108, x0 + 180, c3 + 132), f.body_bold.as_ref(), p.text_primary, Align::Left);
     let norm_color = config::normalize_active_icon_color(&view.active_icon_color);
     let sw_count = config::ACTIVE_ICON_PRESETS.len() as i32;
     let sw_gap = 6;
@@ -3492,7 +3532,7 @@ fn draw_settings(m: &Model, c: &Canvas, p: &Palette, view: &View) {
         let sx = x0 + sw_start + (i as i32) * (sw_w + sw_gap);
         let sel = norm_color.eq_ignore_ascii_case(preset_val);
         let hov = m.hover == Some(Zone::SetIconColor(i));
-        let rc = rect(dpi, sx, c3 + 112, sx + sw_w, c3 + 140);
+        let rc = rect(dpi, sx, c3 + 106, sx + sw_w, c3 + 134);
         if sel {
             c.round_tinted(&rc, px(8, dpi) as f32, Some(fade(p.accent_fill, 42)), Some((p.accent_fill, hair(dpi) * 1.5)));
         } else {
@@ -3500,19 +3540,36 @@ fn draw_settings(m: &Model, c: &Canvas, p: &Palette, view: &View) {
             c.round(&rc, px(8, dpi) as f32, Some(bg), Some((p.hairline, hair(dpi))));
         }
         let dot_rgb = rgb.unwrap_or_else(icon::system_accent_rgb);
-        c.circle(px(SHADOW + sx + 14, dpi), px(SHADOW + c3 + 126, dpi), px(5, dpi).max(4), rgb_cr(dot_rgb));
+        c.circle(px(SHADOW + sx + 14, dpi), px(SHADOW + c3 + 120, dpi), px(5, dpi).max(4), rgb_cr(dot_rgb));
         c.text(
             label,
-            &rect(dpi, sx + 24, c3 + 112, sx + sw_w - 4, c3 + 140),
+            &rect(dpi, sx + 24, c3 + 106, sx + sw_w - 4, c3 + 134),
             if sel { f.small_bold.as_ref() } else { f.tiny.as_ref() },
             if sel { p.accent_text } else { p.text_primary },
             Align::Left,
         );
     }
-    draw_button(c, p, dpi, x0 + 16, c3 + 154, x0 + 172, c3 + 182, "Check for Updates", f.small_bold.as_ref(), Kind::Quiet, m.hover == Some(Zone::CheckUpdates));
+    draw_button(c, p, dpi, x0 + 16, c3 + 146, x0 + 172, c3 + 174, "Check for Updates", f.small_bold.as_ref(), Kind::Quiet, m.hover == Some(Zone::CheckUpdates));
     let upd_txt = view
         .update_status
         .as_deref()
         .unwrap_or(concat!("Installed version: v", env!("CARGO_PKG_VERSION"), " · 100% Offline Speech · GPL-3.0"));
-    c.text(upd_txt, &rect(dpi, x0 + 186, c3 + 158, x0 + pw - 16, c3 + 180), f.small.as_ref(), p.text_secondary, Align::Left);
+    c.text(upd_txt, &rect(dpi, x0 + 186, c3 + 150, x0 + pw - 16, c3 + 172), f.small.as_ref(), p.text_secondary, Align::Left);
+
+    draw_button(c, p, dpi, x0 + 16, c3 + 188, x0 + 172, c3 + 216, "Check Model Updates", f.small_bold.as_ref(), Kind::Quiet, m.hover == Some(Zone::CheckModelUpdates));
+    let model_upd_txt = view
+        .model_update_status
+        .as_deref()
+        .unwrap_or("Speech models: dkaraush/tinyasr (GitHub)");
+    let model_upd_col = if model_upd_txt.starts_with("OK:") || model_upd_txt.starts_with('✓') {
+        p.ready_text
+    } else if model_upd_txt.starts_with("Error:") || model_upd_txt.starts_with('✕') {
+        p.danger
+    } else {
+        p.text_secondary
+    };
+    c.text(model_upd_txt, &rect(dpi, x0 + 186, c3 + 192, x0 + pw - 150, c3 + 214), f.small.as_ref(), model_upd_col, Align::Left);
+    if view.model_updates_ready > 0 && !view.model_updating && view.download.is_none() {
+        draw_button(c, p, dpi, x0 + pw - 142, c3 + 188, x0 + pw - 16, c3 + 216, "Update Models", f.small_bold.as_ref(), Kind::Primary, m.hover == Some(Zone::UpdateModels));
+    }
 }

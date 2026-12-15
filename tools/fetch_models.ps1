@@ -1,6 +1,6 @@
 ﻿# SPDX-License-Identifier: GPL-3.0-or-later
 #
-# Walkie — starter model fetcher (en-fa.tzf, silero_vad.onnx, tinylid.bin).
+# Walkie — starter model fetcher (fa.tzf, en-ru-uk.tzf, silero_vad.onnx, tinylid.bin).
 #
 # Downloads the exact pinned commits matching Cargo.toml, verifies SHA-256
 # checksums on each compressed archive before decompressing, and writes each
@@ -17,13 +17,14 @@ $ErrorActionPreference = "Stop"
 $OutDir = [System.IO.Path]::GetFullPath($OutDir)
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 
-$TinyAsrBase = "https://raw.githubusercontent.com/dkaraush/tinyasr/5ee3fa3c24119d34ef9789da3b27111e1c1d40c8/models"
-$TinyLidUrl  = "https://raw.githubusercontent.com/dkaraush/tinylid/64739ceb84a49d2b57bf2b017ac5a70cb6659a4f/tinylid.bin.gz"
+$TinyAsrBase = "https://raw.githubusercontent.com/dkaraush/tinyasr/169abbc3984a909935e89b4b538fa70844863233/models"
+$TinyLidUrl  = "$TinyAsrBase/tinylid.bin.gz"
 
 $Items = @(
     @{ Name = "silero_vad.onnx"; Url = "$TinyAsrBase/silero_vad.onnx.gz"; Sha256 = "4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13" },
-    @{ Name = "en-fa.tzf";       Url = "$TinyAsrBase/en-fa.tzf.gz";       Sha256 = "026ec5da9f9eede7619f2c18e1fe2766a389dd6368f998572d2edc7cb9e36411" },
-    @{ Name = "tinylid.bin";     Url = $TinyLidUrl;                       Sha256 = "bdbe2aa4284e50a3e925e9d691288dfc1a5e30ae17a4239683029a191ba773c5" }
+    @{ Name = "fa.tzf";          Url = "$TinyAsrBase/fa.tzf.gz";          Sha256 = "aaec798b1752cac92070a21f76ade1eb5773d118990345006f92891978a81514" },
+    @{ Name = "en-ru-uk.tzf";    Url = "$TinyAsrBase/en-ru-uk.tzf.gz";    Sha256 = "5215d4e6c90b9c119f1267862d83833ba5b6ea9c28c5df4ebefe4265e26f2f53" },
+    @{ Name = "tinylid.bin";     Url = $TinyLidUrl;                       Sha256 = "3c5a84e8ef21c8245f07a9fe1f3ea2c0bf1366b2a2db7ecc26668d491ecf8e79" }
 )
 
 function Get-VerifiedGz([string] $url, [string] $gzDest, [string] $expectedSha256) {
@@ -68,9 +69,10 @@ function Expand-AtomicGz([string] $gzSrc, [string] $dest) {
 }
 
 foreach ($item in $Items) {
-    $dest = Join-Path $OutDir $item.Name
-    $gz   = "$dest.gz"
-    if (Test-Path $dest) {
+    $dest   = Join-Path $OutDir $item.Name
+    $gz     = "$dest.gz"
+    $marker = Join-Path $OutDir (".{0}.gz.sha256" -f $item.Name)
+    if ((Test-Path $dest) -and (Test-Path $marker) -and ((Get-Content $marker -Raw).Trim() -eq $item.Sha256)) {
         Write-Host ("skip     : {0} (exists)" -f $item.Name)
         continue
     }
@@ -78,6 +80,7 @@ foreach ($item in $Items) {
     Write-Host ("gunzip   : {0}.gz -> {0}" -f $item.Name)
     Expand-AtomicGz $gz $dest
     Remove-Item $gz -Force
+    Set-Content -Path $marker -Value $item.Sha256 -NoNewline
 }
 
 Write-Host ""

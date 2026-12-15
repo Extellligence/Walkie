@@ -6,7 +6,7 @@
 
 [package]
 name = "walkie"
-version = "0.3.2"
+version = "0.3.3"
 edition = "2024"
 rust-version = "1.89"
 license = "GPL-3.0-or-later"
@@ -28,7 +28,7 @@ name = "Walkie"
 path = "src/bin/walkie.rs"
 
 [dependencies]
-tinyasr = { git = "https://github.com/dkaraush/tinyasr", rev = "5ee3fa3c24119d34ef9789da3b27111e1c1d40c8" }
+tinyasr = { git = "https://github.com/dkaraush/tinyasr", rev = "169abbc3984a909935e89b4b538fa70844863233" }
 # Spoken language identification. The recogniser only knows the languages of the
 # one model it has loaded, and a person does not say which language they are
 # about to speak: this picks it from the audio (4.4 MB, no dependencies).
