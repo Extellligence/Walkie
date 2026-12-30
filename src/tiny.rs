@@ -291,7 +291,7 @@ pub fn translate(
     progress: &mut dyn FnMut(String),
 ) -> Result<String, String> {
     if text.trim().is_empty() {
-        return Err("No dictated text to translate".into());
+        return Err("No text to translate".into());
     }
     let _guard = exclusive()?;
     let translator = prepare(

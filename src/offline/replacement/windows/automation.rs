@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! TextPattern selection for editors hosted inside a shared HWND, including
 //! Chromium. All COM pointers live on the core thread, never the hook thread.
-use super::{Field, MAX_UNITS, Range, inject};
-use std::cell::{Cell, RefCell};
-use std::hash::{BuildHasher, RandomState};
+use super::{Field, MAX_UNITS, inject};
+use std::cell::RefCell;
 use std::sync::atomic::{AtomicU64, Ordering};
 use windows::Win32::System::Com::*;
 use windows::Win32::UI::Accessibility::*;
@@ -21,8 +20,8 @@ struct Focus {
     target: inject::Target,
     element: IUIAutomationElement,
     pattern: IUIAutomationTextPattern,
-    hash: RandomState,
-    selected: Cell<Option<u64>>,
+    direct: bool,
+    selected: RefCell<Option<IUIAutomationTextRange>>,
 }
 struct Client {
     focus: Option<Focus>,
@@ -55,8 +54,6 @@ impl Client {
             if !item.CurrentHasKeyboardFocus().ok()?.as_bool()
                 || item.CurrentIsPassword().ok()?.as_bool()
                 || !item.CurrentIsEnabled().ok()?.as_bool()
-                || ![UIA_EditControlTypeId, UIA_DocumentControlTypeId]
-                    .contains(&item.CurrentControlType().ok()?)
             {
                 return None;
             }
@@ -72,7 +69,7 @@ pub(super) fn warmup() {
             *slot = Client::new();
         }
         if let Some(client) = slot.as_mut() {
-            // Ask Chromium to activate accessibility before dictation completes.
+            // Ask Chromium to activate accessibility before the first selection request.
             let _ = unsafe { client.api.GetFocusedElement() };
         }
     });
@@ -93,14 +90,35 @@ pub(super) fn identify(target: &inject::Target) -> Option<u64> {
         let c = slot.as_mut()?;
         c.focus = None;
         let element = c.focused()?;
-        let pattern = unsafe { element.GetCurrentPatternAs(UIA_TextPatternId).ok()? };
+        // Browser focus may be a child of the document that owns the
+        // selection. An ancestor may supply text, never permission to edit.
+        let (pattern, direct) = unsafe {
+            if let Ok(pattern) = element.GetCurrentPatternAs(UIA_TextPatternId) {
+                (pattern, true)
+            } else {
+                let walker = c.api.ControlViewWalker().ok()?;
+                let mut node = element.clone();
+                let mut document = None;
+                for _ in 0..6 {
+                    node = walker.GetParentElement(&node).ok()?;
+                    if node.CurrentIsPassword().ok()?.as_bool() {
+                        return None;
+                    }
+                    if node.CurrentControlType().ok()? == UIA_DocumentControlTypeId {
+                        document = node.GetCurrentPatternAs(UIA_TextPatternId).ok();
+                        break;
+                    }
+                }
+                (document?, false)
+            }
+        };
         let token = NEXT.fetch_add(1, Ordering::Relaxed);
         c.focus = Some(Focus {
             token,
             element,
             pattern,
-            hash: RandomState::new(),
-            selected: Cell::new(None),
+            direct,
+            selected: RefCell::new(None),
             target: target.clone(),
         });
         Some(token)
@@ -134,6 +152,18 @@ fn selection(f: &Focus) -> Option<IUIAutomationTextRange> {
             return None;
         }
         let r = ranges.GetElement(0).ok()?;
+        Some(r)
+    }
+}
+
+fn editable(f: &Focus, r: &IUIAutomationTextRange) -> Option<()> {
+    unsafe {
+        if !f.direct
+            || ![UIA_EditControlTypeId, UIA_DocumentControlTypeId]
+                .contains(&f.element.CurrentControlType().ok()?)
+        {
+            return None;
+        }
         // Never send text into a document whose editability is uncertain.
         let writable = r
             .GetAttributeValue(UIA_IsReadOnlyAttributeId)
@@ -148,90 +178,42 @@ fn selection(f: &Focus) -> Option<IUIAutomationTextRange> {
                     .ok()
                     .map(|ro| !ro.as_bool())
             })?;
-        writable.then_some(r)
+        writable.then_some(())
     }
 }
 fn text(range: &IUIAutomationTextRange) -> Option<BSTR> {
     let s = unsafe { range.GetText((MAX_UNITS + 1) as i32).ok()? };
     (s.len() <= MAX_UNITS).then_some(s)
 }
+fn same_range(a: &IUIAutomationTextRange, b: &IUIAutomationTextRange) -> bool {
+    [TextPatternRangeEndpoint_Start, TextPatternRangeEndpoint_End]
+        .into_iter()
+        .all(|endpoint| unsafe { a.CompareEndpoints(endpoint, b, endpoint) }.ok() == Some(0))
+}
+
 pub(super) fn read(token: u64) -> Option<Field> {
-    with_focus(token, |f| unsafe {
+    with_focus(token, |f| {
         let sel = selection(f)?;
-        let doc = f.pattern.DocumentRange().ok()?;
-        let value = text(&doc)?.as_wide().to_vec();
-        doc.MoveEndpointByRange(
-            TextPatternRangeEndpoint_End,
-            &sel,
-            TextPatternRangeEndpoint_Start,
-        )
-        .ok()?;
-        let prefix = text(&doc)?;
-        let selected = text(&sel)?;
-        let range = prefix.len()..prefix.len() + selected.len();
-        if !value.starts_with(prefix.as_wide()) || value.get(range.clone())? != selected.as_wide() {
-            return None;
-        }
+        let value = text(&sel)?;
+        let mut saved = f.selected.try_borrow_mut().ok()?;
+        let editable = editable(f, &sel).is_some()
+            && if let Some(original) = saved.as_ref() {
+                same_range(original, &sel)
+            } else {
+                *saved = unsafe { sel.Clone() }.ok();
+                saved.is_some()
+            };
+        // UIA tracks endpoints directly. Do not fetch a browser document to
+        // compute an absolute offset for its highlighted text.
         Some(Field {
-            value,
-            selection: range,
+            text: String::from_utf16(value.as_wide()).ok()?,
+            range: editable.then_some(0..value.len()),
+            remaining: 0,
         })
     })
 }
 
-pub(super) fn select(token: u64, range: Range<usize>) -> Option<()> {
-    with_focus(token, |f| unsafe {
-        let caret = selection(f)?;
-        if range.is_empty() {
-            caret
-                .MoveEndpointByRange(
-                    TextPatternRangeEndpoint_Start,
-                    &caret,
-                    TextPatternRangeEndpoint_End,
-                )
-                .ok()?;
-            return caret.Select().ok();
-        }
-        let doc = f.pattern.DocumentRange().ok()?;
-        doc.MoveEndpointByRange(
-            TextPatternRangeEndpoint_End,
-            &caret,
-            TextPatternRangeEndpoint_Start,
-        )
-        .ok()?;
-        let prefix = text(&doc)?;
-        if prefix.len() != range.end || !text(&caret)?.is_empty() {
-            return None;
-        }
-        // TextUnit_Character counts vary by provider for combining marks and
-        // emoji. Search backwards and require an exact endpoint at the caret.
-        let needle = BSTR::from_wide(prefix.as_wide().get(range)?).ok()?;
-        let found = doc.FindText(&needle, true, false).ok().or_else(|| {
-            // Some Qt providers implement endpoint navigation but no FindText.
-            let r = caret.Clone().ok()?;
-            let count = String::from_utf16(needle.as_wide()).ok()?.chars().count() as i32;
-            r.MoveEndpointByUnit(TextPatternRangeEndpoint_Start, TextUnit_Character, -count)
-                .ok()?;
-            Some(r)
-        })?;
-        if found
-            .CompareEndpoints(
-                TextPatternRangeEndpoint_End,
-                &caret,
-                TextPatternRangeEndpoint_Start,
-            )
-            .ok()?
-            != 0
-            || text(&found)? != needle
-        {
-            return None;
-        }
-        f.selected.set(Some(f.hash.hash_one(needle.as_wide())));
-        found.Select().ok()
-    })
-}
-
-pub(super) fn write(token: u64, value: &str) -> Option<()> {
+pub(super) fn write(token: u64, expected: &str, value: &str) -> Option<()> {
     if value.chars().any(char::is_control) {
         return None;
     }
@@ -240,8 +222,16 @@ pub(super) fn write(token: u64, value: &str) -> Option<()> {
         .flat_map(|u| [inject::unit(u, false), inject::unit(u, true)])
         .collect();
     with_focus(token, |f| {
-        let selected = text(&selection(f)?)?;
-        if selected.is_empty() || f.selected.take() != Some(f.hash.hash_one(selected.as_wide())) {
+        let sel = selection(f)?;
+        editable(f, &sel)?;
+        let original = f.selected.take()?;
+        if !same_range(&original, &sel)
+            || !text(&sel)?
+                .as_wide()
+                .iter()
+                .copied()
+                .eq(expected.encode_utf16())
+        {
             return None;
         }
         inject::validate_target(&f.target, 0).ok()?;
@@ -265,7 +255,7 @@ fn focused_editor_exposes_writable_text_range() {
     let target = inject::snapshot_target();
     let id = identify(&target).expect("focused control must offer UI Automation TextPattern");
     let field = read(id).expect("expected one readable and writable selection");
-    assert!(field.selection.end <= field.value.len());
+    assert!(field.range.is_some());
     assert!(current(id));
     shutdown();
 }

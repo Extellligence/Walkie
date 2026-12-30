@@ -22,7 +22,7 @@ fn wide(s: &str) -> Vec<u16> {
 
 #[test]
 #[ignore = "requires PySide6 and an unlocked interactive Windows desktop"]
-fn qt_text_edit_replaces_twice() {
+fn qt_text_edit_replaces_user_selection() {
     // Test the same Qt text provider used by Telegram, without opening a chat.
     let mut child = Command::new("python")
         .args([
@@ -38,6 +38,8 @@ window.setWindowTitle("Walkie disposable Qt editor")
 window.show()
 window.activateWindow()
 field.setFocus()
+field.setPlainText("سلام دنیا")
+field.selectAll()
 QTimer.singleShot(9000,app.quit)
 app.exec()
 assert field.toPlainText()=="Bonjour ",repr(field.toPlainText())
@@ -64,13 +66,12 @@ assert field.toPlainText()=="Bonjour ",repr(field.toPlainText())
     };
     std::thread::sleep(Duration::from_millis(250));
     inject::validate_for_send(&target, 0).unwrap();
-    let before = replacement::before(&target).expect("Qt pre-insertion read");
-    let source = "سلام دنیا ";
-    inject::deliver(source, &target, walkie::config::DeliveryMode::DirectType).unwrap();
-    let mut receipt =
-        replacement::capture(&target, source, Some(before)).expect("Qt captured insertion");
-    replacement::replace_and_track(&mut receipt, "Hello world ").expect("Qt first translation");
-    replacement::replace_and_track(&mut receipt, "Bonjour ").expect("Qt second translation");
+    let (source, receipt) = replacement::selection().expect("Qt selection");
+    assert_eq!(source, "سلام دنیا");
+    let mut receipt = receipt.expect("editable Qt selection");
+    replacement::replace_and_track(&mut receipt, "Bonjour ").expect("Qt translation");
+    assert!(replacement::replace_and_track(&mut receipt, "unexpected").is_err());
+    std::thread::sleep(Duration::from_millis(200));
     unsafe {
         PostMessageW(target.hwnd as HWND, WM_CLOSE, 0, 0);
     }
@@ -100,7 +101,7 @@ fn verified_edit() {
             let edit = CreateWindowExW(
                 0,
                 wide("EDIT").as_ptr(),
-                wide("AB").as_ptr(),
+                wide("AHello 🙂 B").as_ptr(),
                 WS_VISIBLE | WS_CHILD,
                 10,
                 10,
@@ -114,7 +115,7 @@ fn verified_edit() {
             assert!(!edit.is_null());
             SetForegroundWindow(parent);
             SetFocus(edit);
-            SendMessageW(edit, EM_SETSEL, 1, 1);
+            SendMessageW(edit, EM_SETSEL, 1, 10);
             let mut msg = MSG::default();
             let start = Instant::now();
             while start.elapsed() < Duration::from_secs(8) && IsWindow(parent) != 0 {
@@ -148,36 +149,39 @@ fn verified_edit() {
         std::thread::sleep(Duration::from_millis(30));
     };
     let edit = target.focus_hwnd as HWND;
-    let insert = |text: &str| {
-        let before = replacement::before(&target).expect("native pre-insertion read");
-        unsafe {
-            SendMessageW(edit, EM_REPLACESEL, 1, wide(text).as_ptr() as isize);
-        }
-        replacement::capture(&target, text, Some(before)).expect("native post-insertion read")
+    let selected = |expected: &str| {
+        let (source, receipt) = replacement::selection().unwrap();
+        assert_eq!(source, expected);
+        receipt.unwrap()
     };
     let value = || {
         let mut buf = [0; 128];
         let n = unsafe { SendMessageW(edit, WM_GETTEXT, 128, buf.as_mut_ptr() as isize) };
         String::from_utf16_lossy(&buf[..n as usize])
     };
-    let mut r = insert("Hello 🙂 ");
+    let mut r = selected("Hello 🙂 ");
     replacement::replace_and_track(&mut r, "Bonjour ").unwrap();
     assert_eq!(value(), "ABonjour B");
-    replacement::replace_and_track(&mut r, "سلام ").unwrap();
-    assert_eq!(value(), "Aسلام B");
-    let r = insert("again");
+    assert!(replacement::selection().is_err());
+    unsafe {
+        SendMessageW(edit, EM_SETSEL, 1, 9);
+    }
+    let mut r = selected("Bonjour ");
     unsafe {
         SendMessageW(edit, EM_SETSEL, 0, 0);
     }
-    assert!(replacement::replace(&r, "unexpected").is_err());
-    assert_eq!(value(), "Aسلام againB");
-    let r = insert("word");
+    assert!(replacement::replace_and_track(&mut r, "unexpected").is_err());
+    assert_eq!(value(), "ABonjour B");
     unsafe {
-        SendMessageW(edit, EM_SETSEL, 0, 4);
-        SendMessageW(edit, EM_REPLACESEL, 1, wide("edit").as_ptr() as isize);
+        SendMessageW(edit, EM_SETSEL, 1, 9);
     }
-    assert!(replacement::replace(&r, "unexpected").is_err());
-    assert_eq!(value(), "editAسلام againB");
+    let mut r = selected("Bonjour ");
+    unsafe {
+        SendMessageW(edit, EM_REPLACESEL, 1, wide("changed ").as_ptr() as isize);
+        SendMessageW(edit, EM_SETSEL, 1, 9);
+    }
+    assert!(replacement::replace_and_track(&mut r, "unexpected").is_err());
+    assert_eq!(value(), "Achanged B");
     unsafe {
         PostMessageW(target.hwnd as HWND, WM_CLOSE, 0, 0);
     }

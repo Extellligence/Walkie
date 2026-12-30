@@ -42,33 +42,13 @@ requires manual dispatch. Installing Rust's Apple target on Windows alone
 doesn't provide the SDK headers for CoreAudio bindings or exercise AppKit,
 Accessibility permissions and event taps.
 
-## Dictation and replacement
+## Profiles and selected text
 
-1. In Notepad or TextEdit, put the caret between two distinct markers.
-   Dictate a sentence. Check the original appears immediately, then open
-   the picker by double-tapping the last shortcut key, search, navigate with arrows and press Enter. Repeat by mouse.
-   Verify only the inserted range changes, once, and focus returns to the editor.
-2. Repeat with direct typing and clipboard paste, trailing space on and off,
-   automatic and fixed language detection, and hands-free recording. Include
-   Persian with a zero-width non-joiner, emoji, combining marks, punctuation,
-   mixed RTL/LTR text and a snippet that expands into multiple lines.
-   Check for lost adjacent characters, duplicate spaces and clipboard damage.
-3. Before opening the picker, then separately during inference, move the caret,
-   edit one character, select text, switch fields in one window, switch apps,
-   or close the target. Include two identical sentences at different offsets.
-   No stale result may overwrite either location. Verify the fallback is clear
-   and never pastes into the newly focused application. Copy unrelated text
-   during inference. Verify that dismissing or waiting 30 seconds leaves it
-   intact. Repeat and choose **Copy translation** to replace it explicitly.
-4. Repeat in a browser input, a rich editor and a control without readable
-   text ranges. Decline macOS Accessibility permission and try an elevated
-   Windows target. Unverifiable ranges must remain untouched. Check password
-   fields, failed injections, silence and `--dry-run` never arm a new replacement.
-5. Choose a default different from the source. Press the shortcut once and
-   immediately press Escape. Wait past 350 ms. Verify no download, inference,
-   editor change or clipboard write occurs. Repeat at selection, transfer and inference. Start another dictation
-   while work is pending and quit during a transfer. Check for late edits,
-   stale progress, hung hooks or discarded newer dictations.
+1. Leave provider credentials and model empty. Save an offline Persian profile without instructions alongside an AI profile. Use Fn+B or Ctrl+Alt+B, then a direct shortcut. Verify only the translation appears in TextEdit, Notepad, a terminal and a browser. Repeat with AI Polish enabled. Verify DICT and the AI profile retain their behavior. A missing pack must never route to AI.
+2. Select existing text between markers without dictating. Verify single press uses the default and double tap opens the picker. Test search, Change source, keyboard and mouse. Verify only the selection changes. Include Persian, emoji and whitespace.
+3. Repeat with a read-only selection. Check the preview and page controls, and copy the full result explicitly. Change the clipboard while inference runs and confirm dismissal and timeout preserve its contents. Check focus changes, moved ranges and edited selections never trigger writes.
+4. Test no selection, password controls, unavailable accessibility permissions and unsupported views. Check there is no blind keyboard copy or deletion.
+5. Press Escape before shortcut dispatch, during the 350 ms window, during download and during inference. Verify no late writes or picker reopening. Repeat with both AI switches on and with a conflicting profile shortcut.
 
 ## Shortcuts and preferences
 
@@ -78,12 +58,6 @@ Accessibility permissions and event taps.
 - Try Escape, a reordered equivalent of the dictation chord, a modifier-only
   prefix and a held shortcut with auto-repeat. Verify rejected bindings never
   swallow ordinary typing. Check one press opens at most one picker.
-- Toggle AI Polish and AI translation independently and together, including
-  an empty provider model, As Spoken style and no active profile. While either
-  switch is on, verify Settings explains the block, the offline key passes
-  through and no picker, model load or inference starts. Repeat with an open
-  picker and an in-flight job. Recheck profile cycling, direct selection and
-  automatic recovery after both switches turn off.
 - Try keyboard-only use, light and dark themes, screen edges and moving between
   monitors at different scales. Check focus, readable search matches, empty
   results, RTL labels, progress, errors and cancellation.

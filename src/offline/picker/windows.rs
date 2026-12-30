@@ -35,7 +35,7 @@ pub(super) fn copy_key(code: u16) -> bool {
 }
 
 fn copy_button(x: i32, y: i32) -> bool {
-    (12..252).contains(&x) && (88..120).contains(&y)
+    (12..252).contains(&x) && (160..192).contains(&y)
 }
 
 pub(super) fn key(code: u16) -> Option<Action> {
@@ -166,7 +166,13 @@ impl Window {
                         } else if self.copy {
                             if std::mem::take(&mut self.copy_pressed) && copy_button(x, y) {
                                 send(Action::Copy(self.id));
-                            } else if (252..326).contains(&x) && (88..120).contains(&y) {
+                            } else if (126..160).contains(&y) {
+                                send(if x < 168 {
+                                    Action::Previous
+                                } else {
+                                    Action::Next
+                                });
+                            } else if (252..326).contains(&x) && (160..192).contains(&y) {
                                 send(Action::Cancel);
                             }
                         } else if self.status || y >= 264 {
@@ -211,7 +217,13 @@ impl Window {
             right: px(r),
             bottom: px(b),
         };
-        let height = if view.status { 128 } else { 302 };
+        let height = if view.copy {
+            200
+        } else if view.status {
+            128
+        } else {
+            302
+        };
         let Some(c) = Canvas::new(px(334), px(height)) else {
             send(Action::Cancel);
             return;
@@ -230,7 +242,7 @@ impl Window {
         if view.status {
             c.text_wrap(
                 &view.heading,
-                &rect(18, 10, 316, 86),
+                &rect(18, 10, 316, if view.copy { 126 } else { 86 }),
                 font.as_ref(),
                 color(0xf8f5f2, 0x211b0f),
                 Align::Center,
@@ -287,7 +299,18 @@ impl Window {
             }
         }
         if view.copy {
-            let button = rect(12, 88, 252, 120);
+            if view.paged {
+                for (x, label) in [(12, "◀ Previous"), (168, "Next ▶")] {
+                    c.text(
+                        label,
+                        &rect(x, 126, x + 154, 159),
+                        small.as_ref(),
+                        color(0xdaf780, 0x5b6408),
+                        Align::Center,
+                    );
+                }
+            }
+            let button = rect(12, 160, 252, 192);
             c.round(&button, 8. * scale, Some(color(0x51421a, 0xf0f4e6)), None);
             c.text(
                 "Copy translation   ·   Ctrl+Alt+Shift+C",

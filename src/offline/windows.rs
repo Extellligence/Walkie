@@ -243,7 +243,7 @@ fn run(mut view: Snapshot, tx: Sender<Event>) {
         };
         ctrl(TITLE, "STATIC", "Offline Translation", 0, 26, 18, 535, 35);
         ctrl(INFO, "STATIC", "", 0, 27, 52, 558, 39);
-        ctrl(0, "STATIC", "Translation shortcut", 0, 42, 110, 282, 27);
+        ctrl(0, "STATIC", "Translate selected text", 0, 42, 110, 282, 27);
         let enabled = ctrl(
             ENABLE,
             "BUTTON",
@@ -349,7 +349,7 @@ fn run(mut view: Snapshot, tx: Sender<Event>) {
                 if v.prefs.enabled {
                     "Record a new shortcut or type a combination, then choose Save."
                 } else {
-                    "Press once to translate. Double-tap the last key to pick a language."
+                    "Select text first. Double-tap the last key to pick a language."
                 },
             );
             let default = index(preferred(v));
@@ -511,7 +511,7 @@ fn offline_settings_routes_actions_without_saving_or_downloading() {
         Snapshot {
             prefs: Default::default(),
             status: String::new(),
-            compatibility: "Off. Enable to translate your next dictation locally.".into(),
+            compatibility: "Enable the shortcut to translate selected text.".into(),
             busy: false,
             packs: vec![(false, false); LANGUAGES.len()],
             bytes: 0,

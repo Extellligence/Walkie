@@ -165,7 +165,13 @@ impl Panel {
             return;
         };
         let vis = screen.visibleFrame();
-        let height = if view.status { 128. } else { 300. };
+        let height = if view.copy {
+            200.
+        } else if view.status {
+            128.
+        } else {
+            300.
+        };
         self.panel.setFrame_display(
             rect(
                 vis.origin.x + (vis.size.width - 334.) / 2.,
@@ -189,9 +195,21 @@ impl Panel {
             mtm.alloc(),
             rect(
                 18.,
-                if view.status { 39. } else { 257. },
+                if view.copy {
+                    74.
+                } else if view.status {
+                    39.
+                } else {
+                    257.
+                },
                 if view.status { 298. } else { 220. },
-                if view.status { 77. } else { 26. },
+                if view.copy {
+                    116.
+                } else if view.status {
+                    77.
+                } else {
+                    26.
+                },
             ),
         );
         label.setEditable(false);
@@ -201,11 +219,13 @@ impl Panel {
         label.setTextColor(Some(&NSColor::whiteColor()));
         label.setFont(Some(&NSFont::boldSystemFontOfSize(15.)));
         label.setStringValue(&NSString::from_str(&view.heading));
-        label.setMaximumNumberOfLines(4);
+        label.setMaximumNumberOfLines(if view.copy { 6 } else { 4 });
         content.addSubview(&label);
         let button = |tag: isize, title: &str, y: f64, selected: bool| {
             let frame = match tag {
                 -4 => rect(12., y, 234., 33.),
+                -3 if view.copy => rect(12., y, 154., 33.),
+                -2 if view.copy => rect(168., y, 154., 33.),
                 -3 => rect(244., y, 36., 33.),
                 -2 => rect(282., y, 36., 33.),
                 -1 if view.copy => rect(246., y, 76., 33.),
@@ -258,6 +278,10 @@ impl Panel {
             );
         }
         if view.copy {
+            if view.paged {
+                button(-3, "◀ Previous", 39., true);
+                button(-2, "Next ▶", 39., true);
+            }
             button(-4, "Copy translation   ·   ⌘⌥⇧C", 4., true);
         }
         button(-1, view.footer(), 4., false);

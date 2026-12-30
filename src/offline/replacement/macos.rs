@@ -34,15 +34,16 @@ pub(super) fn identity(target: &inject::Target) -> Option<Identity> {
 }
 
 // Missing subroles are normal on a plain Cocoa text view. Transport errors,
-// missing roles, a secure subrole and unknown control types all fail closed.
-fn plain_text(el: &AXUIElement) -> Option<()> {
+// missing roles and secure elements fail closed. Unknown roles are read-only.
+fn editable_role(el: &AXUIElement) -> Option<bool> {
     let role = get(el, "AXRole")?.downcast::<CFString>().ok()?;
-    if !matches!(
-        role.to_string().as_str(),
-        "AXTextField" | "AXTextArea" | "AXComboBox"
-    ) {
+    if role.to_string().to_ascii_lowercase().contains("secure") {
         return None;
     }
+    let editable = matches!(
+        role.to_string().as_str(),
+        "AXTextField" | "AXTextArea" | "AXComboBox"
+    );
     let mut out = std::ptr::null();
     let result = unsafe {
         el.copy_attribute_value(
@@ -51,11 +52,11 @@ fn plain_text(el: &AXUIElement) -> Option<()> {
         )
     };
     match result {
-        AXError::AttributeUnsupported | AXError::NoValue => Some(()),
+        AXError::AttributeUnsupported | AXError::NoValue => Some(editable),
         AXError::Success => {
             let value = unsafe { CFRetained::from_raw(NonNull::new(out.cast_mut())?) };
             let role = value.downcast::<CFString>().ok()?;
-            (!role.to_string().to_ascii_lowercase().contains("secure")).then_some(())
+            (!role.to_string().to_ascii_lowercase().contains("secure")).then_some(editable)
         }
         _ => None,
     }
@@ -68,12 +69,49 @@ pub(super) fn same(_: &Identity, target: &inject::Target) -> bool {
 
 pub(super) fn read(id: &Identity) -> Option<Field> {
     let el = element(id)?;
-    plain_text(&el)?;
-    let value = get(&el, "AXValue")?.downcast::<CFString>().ok()?;
-    if value.length() as usize > MAX_UNITS {
+    let editable = editable_role(&el)?;
+    // Some AX providers publish a selection range and AXStringForRange
+    // without AXSelectedText. Request just that range, never the document.
+    let selected = get(&el, SELECTED)
+        .or_else(|| {
+            let span = selection_range(&el)?;
+            if span.is_empty() || span.len() > MAX_UNITS {
+                return None;
+            }
+            let parameter = get(&el, SELECTION)?;
+            let mut out = std::ptr::null();
+            let status = unsafe {
+                el.copy_parameterized_attribute_value(
+                    &CFString::from_static_str("AXStringForRange"),
+                    &parameter,
+                    NonNull::from(&mut out),
+                )
+            };
+            if status != AXError::Success {
+                return None;
+            }
+            Some(unsafe { CFRetained::from_raw(NonNull::new(out.cast_mut())?) })
+        })?
+        .downcast::<CFString>()
+        .ok()?;
+    let len = selected.length() as usize;
+    if len > MAX_UNITS {
         return None;
     }
-    let attr = get(&el, SELECTION)?.downcast::<AXValue>().ok()?;
+    let range = if editable && writable(id, 0) {
+        selection_range(&el).filter(|r| r.len() == len)
+    } else {
+        None
+    };
+    Some(Field {
+        text: selected.to_string(),
+        range,
+        remaining: 0,
+    })
+}
+
+fn selection_range(el: &AXUIElement) -> Option<Range<usize>> {
+    let attr = get(el, SELECTION)?.downcast::<AXValue>().ok()?;
     let mut range = CFRange {
         location: 0,
         length: 0,
@@ -85,39 +123,24 @@ pub(super) fn read(id: &Identity) -> Option<Field> {
         return None;
     }
     let start = range.location as usize;
-    let selection = start..start.checked_add(range.length as usize)?;
-    Some(Field {
-        value: value.to_string().encode_utf16().collect(),
-        selection,
-    })
+    Some(start..start.checked_add(range.length as usize)?)
 }
 
 pub(super) fn writable(id: &Identity, _: usize) -> bool {
     let Some(el) = element(id) else {
         return false;
     };
-    [SELECTION, SELECTED].iter().all(|key| {
-        let mut yes = 0;
-        unsafe {
-            el.is_attribute_settable(&CFString::from_static_str(key), NonNull::from(&mut yes))
-                == AXError::Success
-                && yes != 0
-        }
-    })
+    let mut yes = 0;
+    unsafe {
+        el.is_attribute_settable(
+            &CFString::from_static_str(SELECTED),
+            NonNull::from(&mut yes),
+        ) == AXError::Success
+            && yes != 0
+    }
 }
 
-pub(super) fn select(id: &Identity, range: Range<usize>) -> Option<()> {
-    let mut r = CFRange {
-        location: range.start as isize,
-        length: range.len() as isize,
-    };
-    let value = unsafe { AXValue::new(AXValueType::CFRange, NonNull::from(&mut r).cast())? };
-    let result =
-        unsafe { element(id)?.set_attribute_value(&CFString::from_static_str(SELECTION), &value) };
-    (result == AXError::Success).then_some(())
-}
-
-pub(super) fn write(id: &Identity, text: &str) -> Option<()> {
+pub(super) fn write(id: &Identity, _expected: &str, text: &str) -> Option<()> {
     let result = unsafe {
         element(id)?.set_attribute_value(
             &CFString::from_static_str(SELECTED),

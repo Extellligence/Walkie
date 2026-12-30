@@ -475,8 +475,7 @@ fn run() -> Result<(), String> {
     let mut held_translation: Option<Event> = None;
     macro_rules! deliver_ready {
         () => {
-            while let Some(mut done) = dictations.advance(&app.cfg, &app.tx, args.dry_run) {
-                offline_work.remember(done.inserted.take());
+            while let Some(done) = dictations.advance(&app.cfg, &app.tx, args.dry_run) {
                 finish_dictation(&mut app, &pools, detector.is_some(), args.dry_run, done);
             }
         };
@@ -574,7 +573,7 @@ fn run() -> Result<(), String> {
             }
             Event::Ptt(Ptt::BlockedSelector | Ptt::Prefix) => continue,
             Event::Ptt(Ptt::Down) => {
-                offline_work.remember(None);
+                offline_work.cancel_selection();
                 if translations.busy() { if let Some(strip) = overlay.as_ref() { strip.hide(); } }
                 translations.reset();
                 let selected = app.cfg.translation.recording();
@@ -1271,8 +1270,10 @@ fn run() -> Result<(), String> {
                         continue;
                     }
                     app.cfg.ai_polish = app.persisted_cfg.ai_polish.clone();
-                    if translations.busy() && let Some(strip) = overlay.as_ref() { strip.hide(); }
-                    translations.reset();
+                    if translations.uses_ai() {
+                        if translations.busy() && let Some(strip) = overlay.as_ref() { strip.hide(); }
+                        translations.reset();
+                    }
                     app.ai_test_status = Some(String::from("Saved"));
                     publish_app(&pools, &app, "Ready", "AI Polish settings saved", detector.is_some());
                 }

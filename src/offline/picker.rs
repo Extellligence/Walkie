@@ -112,6 +112,30 @@ pub fn offer_copy(text: String) {
 
 // Keep the result only in this picker's worker. A click from a retired window
 // must never copy the next translation, even if its event was delayed.
+// Keep the full text for Copy. Only the bounded preview goes to native labels.
+fn result_pages(text: &str) -> Vec<String> {
+    let mut pages = Vec::new();
+    let mut page = String::new();
+    let mut width = 0;
+    for ch in text.chars() {
+        let cost = if ch == '\n' {
+            32
+        } else if ch.is_ascii() {
+            1
+        } else {
+            2
+        };
+        if width + cost > 120 {
+            pages.push(std::mem::take(&mut page));
+            width = 0;
+        }
+        page.push(ch);
+        width += cost;
+    }
+    pages.push(page);
+    pages
+}
+
 struct CopyOffer {
     id: u64,
     text: String,
@@ -217,7 +241,16 @@ impl List {
             .collect();
         View {
             heading: if self.query.is_empty() {
-                "Search languages…".into()
+                match self.rows.last() {
+                    Some((code, title)) if code == "change-source" => format!(
+                        "From {} · Search targets",
+                        title.trim_start_matches("Change source · ")
+                    ),
+                    Some((_, title)) if title.starts_with("From · ") => {
+                        "Choose source language…".into()
+                    }
+                    _ => "Search languages…".into(),
+                }
             } else {
                 self.query.clone()
             },
@@ -226,6 +259,7 @@ impl List {
             status: false,
             finished: false,
             copy: false,
+            paged: false,
         }
     }
 }
@@ -237,6 +271,7 @@ struct View {
     status: bool,
     finished: bool,
     copy: bool,
+    paged: bool,
 }
 
 impl View {
@@ -248,6 +283,7 @@ impl View {
             status: true,
             finished,
             copy,
+            paged: false,
         }
     }
 
@@ -280,6 +316,8 @@ pub fn show(
         let mut cancel = Some(cancel);
         let mut expiry = None;
         let mut offer = None;
+        let mut pages = Vec::new();
+        let mut page = 0usize;
         let mut last_status = None;
         let mut view = list.view();
         let Some(mut window) = native::Window::new(id) else {
@@ -334,17 +372,24 @@ pub fn show(
                 }
                 Action::OfferCopy(text) if expiry.is_none() => {
                     let expires = Instant::now() + Duration::from_secs(30);
+                    pages = result_pages(&text);
+                    view = View::notice(pages[0].clone(), true, true);
+                    view.paged = pages.len() > 1;
                     offer = Some(CopyOffer { id, text, expires });
                     expiry = Some(expires);
                     choose = None;
                     LIST.compare_exchange(id, 0, Ordering::AcqRel, Ordering::Relaxed)
                         .ok();
-                    view = View::notice(
-                        "Couldn’t verify the original text. Your clipboard is unchanged.".into(),
-                        true,
-                        true,
-                    );
                     COPY_READY.store(id, Ordering::Release);
+                }
+                Action::Previous | Action::Next if offer.is_some() => {
+                    page = if matches!(action, Action::Previous) {
+                        (page + pages.len() - 1) % pages.len()
+                    } else {
+                        (page + 1) % pages.len()
+                    };
+                    view = View::notice(pages[page].clone(), true, true);
+                    view.paged = pages.len() > 1;
                 }
                 Action::Copy(sender) => {
                     let Some(result) = offer.as_ref().and_then(|o| {
@@ -415,6 +460,14 @@ pub fn show(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn long_preview_preserves_the_full_unicode_result() {
+        let text = "سلام 👋\nHello world! ".repeat(50);
+        let pages = result_pages(&text);
+        assert!(pages.len() > 1);
+        assert_eq!(pages.concat(), text);
+    }
+
     #[test]
     fn only_a_current_explicit_copy_can_replace_the_clipboard() {
         let now = Instant::now();

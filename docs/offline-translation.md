@@ -1,14 +1,16 @@
 # Offline Translation
 
-The feature is off by default. In **Settings → Offline Translation**, record or type a shortcut such as `Ctrl+Shift+F9`, enable it and choose **Save**. Use a keyboard combination or a function key. Escape is reserved. A modifier used by a single-key dictation shortcut cannot also start the translation chord. System and third-party shortcuts can still intercept key events.
+## Dictate into a target language
 
-Press the shortcut once for the first favorite, otherwise the most recent target, otherwise English. **Set default** promotes a language to the first favorite. If the target matches the source, the picker opens. To pick a different language, hold the modifiers and tap the last key twice within 350 ms. For example, hold Ctrl and Alt and tap T twice. Press Escape during this window to cancel before Walkie starts a download or inference. Holding T down does not count as a second tap. Repeating translation uses the original speech text and verifies the latest translated range.
+Under **AI & Translate → Translation**, enable profile switching, select or add a profile, choose **Offline**, and enter a target name or language code. Enable the profile, include it in the cycle and save. Cycle with **Ctrl+Alt+B** on Windows or **Fn+B** on macOS, or record a direct profile shortcut. Return to DICT for normal dictation.
 
-## What stays on the device
+Existing profiles default to AI. A cycle can mix engines. AI Polish still applies to normal dictation. An offline profile takes the recognizer’s source language, skips AI Polish and sends nothing to an AI provider. A matching source and target passes the transcript through unchanged. An offline failure never falls back to AI. The ordinary delivery, retry and history settings apply. **Test Sample** may download a pair.
 
-The optional `offline` section of the existing configuration stores `enabled`, `shortcut`, `favorites` and `recent` language codes. It contains no dictation text. The pending insertion is held in memory for up to ten minutes, until a new recording, disabling the feature or enabling either AI switch. History follows the existing retention policy. The recognizer supplies the source language, including when a speech language is selected manually. A speech language without a translation pack produces an error.
+## Translate a selection
 
-Offline translation has no provider settings or API keys. Turning on AI Polish or AI Translation Profiles cancels the workflow, unregisters its shortcut in Walkie’s hook and closes the picker. Turn both off and dictate again. AI profiles keep their original shortcuts, provider and retry behavior.
+Enable the separate shortcut in **Settings → Offline Translation**. This is optional even when using offline profiles. Select text, then press **Ctrl+Alt+T** (Windows) or **Ctrl+Option+T** (Mac). Escape cancels even while the shortcut is queued. A single press uses the first favorite, last target or English in that order. **Set default** promotes a favorite. Hold the modifiers and tap the final key twice within 350 ms for the searchable picker. Use arrows, Enter or the mouse.
+
+Walkie uses whatlang and script cues locally. Short or mixed text can be ambiguous. When detection fails, choose the source first. To correct a guess, double-tap and search for **Change source**, choose the source, then the target. Detection covers fewer languages than the manual list. Selected text is kept in memory only for this operation and is never added to dictation history.
 
 ## Packs
 
@@ -19,12 +21,12 @@ Walkie vendors the [Apache-2.0 engine](../vendor/tinytranslate/LICENSE) at the r
 
 The selectors mark installed languages as **source**, **target** or **both**. The readiness check uses file sizes. The worker verifies every component against the pinned Git blob ID before decoding. Damaged files require a new download. Download a pair again while online to repair it. To remove a language, select it under **To**, even for a source-only language, and choose **Remove**. This affects every pair using that language.
 
-## Safe replacement
+## Selection safety
 
-The picker appears near the recording overlay without activating the window. Type an English name or code to filter it. Use the page buttons to browse by mouse. Escape stops a request. A network read or inference step already running may take time to return. Cancelled results are discarded.
+Windows uses native Edit or UI Automation TextPattern. macOS requires Accessibility permission and reads AXSelectedText or the selected range. A document ancestor can supply read-only text on Windows. Some browsers, PDFs and custom controls expose no accessible selection. Walkie reports this instead of sending a blind Copy command or reading unrelated clipboard contents.
 
-Walkie records the focused control, the UTF-16 selection and fingerprints of surrounding text before insertion. It checks the resulting text and caret, then verifies them again before replacing the native selection. It never simulates backspaces. Checks and writes are separate OS operations, so other applications can still race a write. Avoid editing while translation is running.
+Only an unchanged, verified writable selection can be replaced. Walkie checks the field, focus, selection and text again. There is no simulated deletion. OS checks and writes are separate operations, so avoid editing during replacement. Protected fields are excluded where the OS identifies them.
 
-Automatic replacement is limited to supported Unicode Edit/RichEdit controls and writable UI Automation text ranges on Windows (including compatible Qt and Chromium editors) and writable Accessibility text controls on macOS. macOS requires Accessibility permission. Unreadable fields, controls that normalize the text, fields over 65,534 UTF-16 units, unsupported browser editors and terminals can trigger clipboard fallback. Walkie leaves the clipboard unchanged unless you choose **Copy translation** within 30 seconds. With the original application in front you can also use **Ctrl+Alt+Shift+C** on Windows or **⌘⌥⇧C** on Mac while the offer is visible. Dismiss or wait to discard the result. Clipboard history and syncing follow your OS settings. Protected targets are excluded from tracking.
+Read-only or unverifiable destinations show the translation for 30 seconds. Browse long results with Previous and Next. **Copy translation** copies the entire result. With the original application in front you can also use **Ctrl+Alt+Shift+C** on Windows or **⌘⌥⇧C** on Mac while the offer is visible. Dismissing or waiting leaves your clipboard intact.
 
-See [QA](offline-qa.md) for platform checks and [third-party notices](../THIRD_PARTY_NOTICES.md) for the model license.
+See [QA](offline-qa.md) and [third-party notices](../THIRD_PARTY_NOTICES.md).

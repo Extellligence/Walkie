@@ -52,7 +52,8 @@ pub fn shortcut() -> Option<Chord> {
     *KEY.read().unwrap_or_else(|e| e.into_inner())
 }
 
-fn binding(primary: &str, key: &str) -> Result<Chord, String> {
+fn binding(cfg: &Config, primary: &str, key: &str) -> Result<Chord, String> {
+    let profiles = cfg.translation.bindings(primary)?;
     let primary = Chord::parse(primary)?;
     if key.split('+').any(|p| p.trim().is_empty()) {
         return Err("Enter a complete shortcut.".into());
@@ -101,23 +102,26 @@ fn binding(primary: &str, key: &str) -> Result<Chord, String> {
     if primary == chord || primary.blocks(chord) || chord.blocks(primary) {
         return Err("Offline Translation conflicts with the dictation shortcut.".into());
     }
+    if profiles
+        .iter()
+        .any(|(other, _)| *other == chord || other.blocks(chord) || chord.blocks(*other))
+    {
+        return Err("Selection shortcut conflicts with a translation profile.".into());
+    }
     Ok(chord)
 }
 
 pub fn validate(cfg: &Config) -> Result<(), String> {
-    binding(&cfg.chord, &cfg.offline.shortcut).map(|_| ())
+    binding(cfg, &cfg.chord, &cfg.offline.shortcut).map(|_| ())
 }
 pub fn check_primary(cfg: &Config, key: &str) -> Result<(), String> {
     if cfg.offline.enabled {
-        binding(key, &cfg.offline.shortcut)?;
+        binding(cfg, key, &cfg.offline.shortcut)?;
     }
     Ok(())
 }
-fn compatible(cfg: &Config) -> bool {
-    !cfg.ai_polish.enabled && !cfg.translation.enabled
-}
 pub fn available(cfg: &Config) -> bool {
-    cfg.offline.enabled && compatible(cfg) && validate(cfg).is_ok()
+    cfg.offline.enabled && validate(cfg).is_ok()
 }
 
 pub fn targets(cfg: &Config, source: &str) -> Vec<(String, String)> {
@@ -158,6 +162,13 @@ const VARIANTS: &[(&str, &str)] = &[
     ("uz-Cyrl", "Uzbek · Cyrillic"),
 ];
 
+fn source_rows() -> Vec<(String, String)> {
+    tiny::LANGUAGES
+        .iter()
+        .map(|&(code, name)| (code.into(), format!("From · {name}")))
+        .collect()
+}
+
 fn picker_rows(cfg: &Config, src: &str) -> Vec<(String, String)> {
     let mut rows = targets(cfg, src);
     rows.extend(
@@ -184,28 +195,101 @@ fn picker_rows(cfg: &Config, src: &str) -> Vec<(String, String)> {
             name.push_str("  · recent");
         }
     }
+    rows.push((
+        "change-source".into(),
+        format!("Change source · {}", src.to_uppercase()),
+    ));
     rows
 }
 
-const LIFETIME: Duration = Duration::from_secs(600);
-pub struct Insertion {
+pub fn language_code(input: &str) -> Option<&'static str> {
+    let input = input.trim();
+    VARIANTS
+        .iter()
+        .chain(tiny::LANGUAGES)
+        .find(|(code, name)| code.eq_ignore_ascii_case(input) || name.eq_ignore_ascii_case(input))
+        .map(|pair| pair.0)
+        .or_else(|| tiny::normalize(input))
+}
+
+pub fn translate(
+    source: &str,
+    target: &str,
+    text: &str,
+    stop: &AtomicBool,
+) -> Result<String, String> {
+    tiny::translate(source, target, text, stop, &mut |_| {})
+}
+
+fn detect(text: &str) -> Option<&'static str> {
+    let sample: String = text.chars().take(4096).collect();
+    if !sample.chars().any(char::is_alphabetic) {
+        return None;
+    }
+    // Short Latin snippets can score highly for a related language. Avoid
+    // downloading a guessed pack unless we have enough evidence.
+    let info = whatlang::detect(&sample)?;
+    if sample.is_ascii() && !info.is_reliable() {
+        let english = sample
+            .split(|c: char| !c.is_ascii_alphabetic())
+            .any(|word| {
+                matches!(
+                    word.to_ascii_lowercase().as_str(),
+                    "hello"
+                        | "thanks"
+                        | "please"
+                        | "the"
+                        | "this"
+                        | "that"
+                        | "your"
+                        | "you"
+                        | "what"
+                        | "where"
+                        | "which"
+                        | "with"
+                        | "would"
+                        | "could"
+                        | "should"
+                        | "from"
+                        | "and"
+                )
+            });
+        if english {
+            return Some("en");
+        }
+        if sample.split_whitespace().count() < 5 {
+            return None;
+        }
+    }
+    let lang = info.lang();
+    match lang {
+        whatlang::Lang::Cmn => Some("zh"),
+        whatlang::Lang::Nob => Some("no"),
+        whatlang::Lang::Slv => Some("sl"),
+        whatlang::Lang::Ori => Some("or"),
+        whatlang::Lang::Sin => Some("si"),
+        whatlang::Lang::Ara | whatlang::Lang::Urd | whatlang::Lang::Pes
+            if sample.contains(['گ', 'چ', 'پ', 'ژ', 'ی', 'ک'])
+                && !sample.contains(['ے', 'ں', 'ٹ', 'ڑ', 'ڈ', 'ھ']) =>
+        {
+            Some("fa")
+        }
+        _ => language_code(lang.eng_name()),
+    }
+}
+
+const LIFETIME: Duration = Duration::from_secs(180);
+struct Selection {
     source: String,
     text: String,
-    space: bool,
     receipt: Option<replacement::Receipt>,
     at: Instant,
 }
-impl Insertion {
-    pub(crate) fn new(
-        source: &str,
-        text: &str,
-        space: bool,
-        receipt: Option<replacement::Receipt>,
-    ) -> Self {
+impl Selection {
+    fn new(source: &str, text: &str, receipt: Option<replacement::Receipt>) -> Self {
         Self {
             source: source.into(),
             text: text.into(),
-            space,
             receipt,
             at: Instant::now(),
         }
@@ -292,12 +376,12 @@ struct Task {
 }
 #[derive(Default)]
 pub struct Controller {
-    last: Option<Insertion>,
+    selected: Option<Selection>,
     serial: u64,
     choosing: Option<u64>,
     pending: Option<u64>,
     task: Option<Task>,
-    prefs: Option<(Preferences, bool, bool, String)>,
+    prefs: Option<(Preferences, crate::translation::TranslationConfig, String)>,
     view: Option<Snapshot>,
 }
 impl Drop for Controller {
@@ -309,35 +393,27 @@ impl Drop for Controller {
 }
 impl Controller {
     pub fn limit_wait(&self, wait: Duration) -> Duration {
-        self.last.as_ref().map_or(wait, |item| {
+        self.selected.as_ref().map_or(wait, |item| {
             wait.min(LIFETIME.saturating_sub(item.at.elapsed()))
         })
     }
     pub fn configure(&mut self, cfg: &Config) {
-        if self.last.as_ref().is_some_and(|s| !s.fresh()) {
-            self.remember(None);
+        if self.selected.as_ref().is_some_and(|s| !s.fresh()) {
+            self.cancel_selection();
         }
-        let compatible = compatible(cfg);
-        if self
-            .prefs
-            .as_ref()
-            .is_some_and(|(p, polish, profiles, key)| {
-                p == &cfg.offline
-                    && *polish == cfg.ai_polish.enabled
-                    && *profiles == cfg.translation.enabled
-                    && key == &cfg.chord
-            })
-        {
+
+        if self.prefs.as_ref().is_some_and(|(p, profiles, key)| {
+            p == &cfg.offline && profiles == &cfg.translation && key == &cfg.chord
+        }) {
             return;
         }
         self.prefs = Some((
             cfg.offline.clone(),
-            cfg.ai_polish.enabled,
-            cfg.translation.enabled,
+            cfg.translation.clone(),
             cfg.chord.clone(),
         ));
-        let key = if cfg.offline.enabled && compatible {
-            binding(&cfg.chord, &cfg.offline.shortcut).ok()
+        let key = if cfg.offline.enabled {
+            binding(cfg, &cfg.chord, &cfg.offline.shortcut).ok()
         } else {
             None
         };
@@ -350,8 +426,7 @@ impl Controller {
             replacement::warmup();
         }
         if key.is_none() {
-            self.remember(None);
-            picker::close();
+            self.cancel_selection();
         }
         self.refresh(cfg, None, false);
     }
@@ -362,6 +437,7 @@ impl Controller {
 
     fn invalidate(&mut self) {
         self.take_pending();
+        self.selected = None;
         self.serial += 1;
         self.choosing = None;
         picker::close();
@@ -369,7 +445,7 @@ impl Controller {
             task.stop.store(true, Ordering::Release);
         }
     }
-    pub fn remember(&mut self, item: Option<Insertion>) {
+    pub fn cancel_selection(&mut self) {
         self.take_pending();
         if self.choosing.is_some()
             || self
@@ -385,9 +461,19 @@ impl Controller {
             }
         }
         picker::close();
-        self.last = item;
+        self.selected = None;
     }
     pub fn show(&mut self, id: u64, cfg: &Config, tx: &Sender<Event>) {
+        self.show_with(id, cfg, tx, replacement::selection);
+    }
+
+    fn show_with(
+        &mut self,
+        id: u64,
+        cfg: &Config,
+        tx: &Sender<Event>,
+        read: impl FnOnce() -> Result<(String, Option<replacement::Receipt>), String>,
+    ) {
         if QUICK.load(Ordering::Acquire) != id {
             return;
         }
@@ -396,6 +482,29 @@ impl Controller {
             return;
         }
         let second_tap = self.pending.take() == Some(id);
+        if !second_tap {
+            self.selected = None;
+            let captured = read().and_then(|(text, receipt)| {
+                if text.trim().is_empty() {
+                    return Err("Select some text first.".into());
+                }
+                let source = detect(&text).unwrap_or("");
+                Ok(Selection::new(source, &text, receipt))
+            });
+            if QUICK.load(Ordering::Acquire) != id {
+                return;
+            }
+            match captured {
+                Ok(item) => self.selected = Some(item),
+                Err(message) => {
+                    if discard_shortcut(id) {
+                        picker::show(vec![], |_| {}, || {});
+                        picker::status(message, true);
+                    }
+                    return;
+                }
+            }
+        }
         if !second_tap && self.quick_target(cfg).is_some() {
             self.pending = Some(id);
             let sender = tx.clone();
@@ -417,7 +526,7 @@ impl Controller {
     }
 
     fn quick_target(&self, cfg: &Config) -> Option<String> {
-        let source = tiny::normalize(&self.last.as_ref().filter(|s| s.fresh())?.source)?;
+        let source = tiny::normalize(&self.selected.as_ref().filter(|s| s.fresh())?.source)?;
         let code = cfg
             .offline
             .favorites
@@ -432,14 +541,19 @@ impl Controller {
         self.serial += 1;
         let id = self.serial;
         let source = self
-            .last
+            .selected
             .as_ref()
             .filter(|s| s.fresh())
             .map(|s| s.source.as_str());
         let rows = source
             .filter(|_| quick.is_none())
-            .and_then(tiny::normalize)
-            .map(|src| picker_rows(cfg, src))
+            .map(|src| {
+                if src.is_empty() {
+                    source_rows()
+                } else {
+                    picker_rows(cfg, src)
+                }
+            })
             .unwrap_or_default();
         let choose = tx.clone();
         let cancel = tx.clone();
@@ -459,19 +573,6 @@ impl Controller {
                 false,
             );
             let _ = tx.send(Event::Offline(Action::Choose(id, code)));
-            return;
-        }
-        if source.and_then(tiny::normalize).is_none() {
-            self.choosing = None;
-            picker::status(
-                if source.is_none() {
-                    "Dictate a new sentence first."
-                } else {
-                    "This speech language has no translation pack."
-                }
-                .into(),
-                true,
-            );
         }
     }
 
@@ -529,10 +630,10 @@ impl Controller {
         let input = match work.clone() {
             Work::Translate(code) => {
                 let item = self
-                    .last
+                    .selected
                     .as_ref()
                     .filter(|i| i.fresh())
-                    .ok_or("Dictate a new sentence first.")?;
+                    .ok_or("Select text first.")?;
                 Request::Translate(item.source.clone(), code, item.text.clone())
             }
             Work::Download(a, b) => Request::Download(a, b),
@@ -595,9 +696,13 @@ impl Controller {
         let mut scan = false;
         let status = match action {
             Action::Quick(id) => {
-                if self.pending == Some(id) && self.take_pending() && available(cfg) {
-                    let code = self.quick_target(cfg);
-                    self.open_picker(cfg, tx, code);
+                if self.pending == Some(id) {
+                    if self.take_pending() && available(cfg) {
+                        let code = self.quick_target(cfg);
+                        self.open_picker(cfg, tx, code);
+                    } else {
+                        self.selected = None;
+                    }
                 }
                 return;
             }
@@ -616,7 +721,7 @@ impl Controller {
                 p.enabled = enabled;
                 p.shortcut = key.trim().into();
                 let result = if enabled {
-                    binding(&cfg.chord, &p.shortcut).map(|_| ())
+                    binding(cfg, &cfg.chord, &p.shortcut).map(|_| ())
                 } else {
                     Ok(())
                 };
@@ -653,6 +758,7 @@ impl Controller {
                 {
                     // Leave the picker's short cancellation notice visible.
                     self.choosing = None;
+                    self.selected = None;
                     if let Some(task) = self.task.take() {
                         task.stop.store(true, Ordering::Release);
                     }
@@ -664,6 +770,17 @@ impl Controller {
             }
             Action::Choose(id, code) => {
                 if self.choosing != Some(id) || !available(cfg) {
+                    return;
+                }
+                if let Some(item) = self.selected.as_mut()
+                    && (item.source.is_empty() || code == "change-source")
+                {
+                    item.source = if code == "change-source" {
+                        String::new()
+                    } else {
+                        code
+                    };
+                    self.open_picker(cfg, tx, None);
                     return;
                 }
                 let result = self
@@ -691,7 +808,9 @@ impl Controller {
                     if !available(cfg) {
                         return;
                     }
-                    match result.and_then(|text| self.finish(text, code, cfg, saved)) {
+                    let outcome = result.and_then(|text| self.finish(text, code, cfg, saved));
+                    self.selected = None;
+                    match outcome {
                         Ok((message, copy)) => {
                             if let Some(text) = copy {
                                 picker::offer_copy(text);
@@ -721,16 +840,16 @@ impl Controller {
         saved: &mut Config,
     ) -> Result<(String, Option<String>), String> {
         let item = self
-            .last
+            .selected
             .as_mut()
             .filter(|s| s.fresh())
-            .ok_or("Dictation expired.")?;
+            .ok_or("Selection expired.")?;
         if text.trim().is_empty() || text.contains('\0') {
             return Err("Translation returned no usable text.".into());
         }
-        if item.space {
-            text.push(' ');
-        }
+        let leading = &item.text[..item.text.len() - item.text.trim_start().len()];
+        let trailing = &item.text[item.text.trim_end().len()..];
+        text = format!("{leading}{}{trailing}", text.trim());
         let replaced = item
             .receipt
             .as_mut()
@@ -738,7 +857,7 @@ impl Controller {
         let mut message = if replaced {
             "Translated in place.".to_string()
         } else {
-            "Original field unverified. Choose Copy translation to copy.".to_string()
+            "Translation ready. Choose Copy translation to copy.".to_string()
         };
         let mut p = cfg.offline.clone();
         p.recent.retain(|k| k != &code);
@@ -768,19 +887,14 @@ fn save(cfg: &mut Config, saved: &mut Config, prefs: Preferences) -> Result<(), 
     Ok(())
 }
 fn compatibility(cfg: &Config) -> String {
-    if cfg.ai_polish.enabled && cfg.translation.enabled {
-        "Paused. Turn off AI Polish and AI Translation Profiles to use offline translation.".into()
-    } else if cfg.ai_polish.enabled {
-        "Paused while AI Polish is on. Turn it off in AI & Translate.".into()
-    } else if cfg.translation.enabled {
-        "Paused while AI Translation Profiles are enabled. Turn them off in AI & Translate.".into()
-    } else if !cfg.offline.enabled {
-        "Off. Enable to translate your next dictation locally.".into()
+    if !cfg.offline.enabled {
+        "Enable the shortcut to translate selected text. Offline profiles work independently."
+            .into()
     } else if let Err(e) = validate(cfg) {
         e
     } else {
         format!(
-            "Press {} to translate. Double-tap the final key to choose a language.",
+            "Select text and press {}. Double-tap the final key to choose a language.",
             cfg.offline.shortcut
         )
     }
@@ -805,7 +919,7 @@ mod tests {
         cfg.offline.enabled = true;
         cfg.offline.favorites = vec!["fa".into()];
         let mut c = Controller::default();
-        c.remember(Some(Insertion::new("en", "Hello", false, None)));
+        c.selected = Some(Selection::new("en", "Hello", None));
         assert_eq!(c.quick_target(&cfg).as_deref(), Some("fa"));
         let (hook, input) = std::sync::mpsc::channel();
         let (tx, rx) = std::sync::mpsc::channel();
@@ -818,13 +932,17 @@ mod tests {
         let Event::Ptt(Ptt::Offline(id)) = rx.try_recv().unwrap() else {
             panic!("missing shortcut")
         };
-        c.show(id, &cfg, &tx);
+        c.show_with(id, &cfg, &tx, || {
+            panic!("cancelled shortcut read the selection")
+        });
         assert!(c.pending.is_none() && c.choosing.is_none() && c.task.is_none());
         assert!(rx.recv_timeout(Duration::from_millis(450)).is_err());
         // A later press must neither revive a stale event nor be lost to it.
         let fresh = press();
         assert_ne!(fresh, id);
-        c.show(id, &cfg, &tx);
+        c.show_with(id, &cfg, &tx, || {
+            panic!("cancelled shortcut read the selection")
+        });
         assert!(c.pending.is_none() && c.choosing.is_none());
         assert!(discard_shortcut(fresh));
     }
@@ -833,13 +951,13 @@ mod tests {
     fn quick_target_prefers_default_then_recent_then_english() {
         let mut cfg = Config::default();
         let mut c = Controller::default();
-        c.remember(Some(Insertion::new("fa", "سلام", true, None)));
+        c.selected = Some(Selection::new("fa", "سلام", None));
         assert_eq!(c.quick_target(&cfg).as_deref(), Some("en"));
         cfg.offline.recent.push("es".into());
         assert_eq!(c.quick_target(&cfg).as_deref(), Some("es"));
         cfg.offline.favorites.push("fr".into());
         assert_eq!(c.quick_target(&cfg).as_deref(), Some("fr"));
-        c.remember(Some(Insertion::new("fr", "bonjour", false, None)));
+        c.selected = Some(Selection::new("fr", "bonjour", None));
         assert!(c.quick_target(&cfg).is_none());
     }
 
@@ -851,9 +969,11 @@ mod tests {
         cfg.offline.favorites = vec!["en".into()];
         let mut saved = cfg.clone();
         let mut c = Controller::default();
-        c.remember(Some(Insertion::new("fa", "سلام", true, None)));
+        c.selected = Some(Selection::new("fa", "سلام", None));
         let (tx, rx) = std::sync::mpsc::channel();
-        c.show(press(), &cfg, &tx);
+        c.show_with(press(), &cfg, &tx, || {
+            Ok(("این یک متن فارسی است".into(), None))
+        });
         assert!(c.pending.is_some());
         assert!(picker::key(if cfg!(windows) { 27 } else { 53 }));
         let Event::Offline(action @ Action::Quick(_)) =
@@ -863,6 +983,7 @@ mod tests {
         };
         c.handle(action, &mut cfg, &mut saved, &tx);
         assert!(c.pending.is_none() && c.choosing.is_none() && c.task.is_none());
+        assert!(c.selected.is_none());
         assert!(rx.try_recv().is_err() && saved.offline.recent.is_empty());
     }
 
@@ -875,7 +996,7 @@ mod tests {
         let mut c = Controller::default();
         let id = press();
         c.pending = Some(id);
-        c.remember(Some(Insertion::new("fa", "سلام", true, None)));
+        c.cancel_selection();
         let (tx, rx) = std::sync::mpsc::channel();
         assert!(!cancel_pending());
         c.handle(Action::Quick(id), &mut cfg, &mut saved, &tx);
@@ -891,11 +1012,15 @@ mod tests {
         cfg.offline.enabled = true;
         let mut saved = cfg.clone();
         let mut c = Controller::default();
-        c.remember(Some(Insertion::new("fa", "سلام", true, None)));
+        c.selected = Some(Selection::new("fa", "سلام", None));
         let (tx, rx) = std::sync::mpsc::channel();
-        c.show(press(), &cfg, &tx);
+        c.show_with(press(), &cfg, &tx, || {
+            Ok(("این یک متن فارسی است".into(), None))
+        });
         assert!(c.pending.is_some() && c.choosing.is_none());
-        c.show(press(), &cfg, &tx);
+        c.show_with(press(), &cfg, &tx, || {
+            Ok(("این یک متن فارسی است".into(), None))
+        });
         assert!(c.pending.is_none() && c.choosing.is_some());
         let Event::Offline(action @ Action::Quick(_)) =
             rx.recv_timeout(Duration::from_secs(2)).unwrap()
@@ -954,28 +1079,29 @@ mod tests {
     }
 
     #[test]
-    fn enabling_ai_retires_the_receipt_and_cancels_the_worker() {
+    fn enabling_ai_keeps_selection_shortcut_available() {
         let mut cfg = Config::default();
         cfg.offline.enabled = true;
         let mut c = Controller::default();
         c.configure(&cfg);
-        assert!(shortcut().is_some());
-        c.remember(Some(Insertion::new("en", "a", true, None)));
-        assert!(c.limit_wait(Duration::from_secs(3600)) <= LIFETIME);
-        let stop = Arc::new(AtomicBool::new(false));
-        c.task = Some(Task {
-            id: 4,
-            stop: stop.clone(),
-            work: Work::Translate("fa".into()),
-        });
         cfg.ai_polish.enabled = true;
+        cfg.translation.enabled = true;
         c.configure(&cfg);
-        assert!(stop.load(Ordering::Acquire));
-        assert!(shortcut().is_none() && c.last.is_none());
-        cfg.ai_polish.enabled = false;
-        c.configure(&cfg);
-        assert!(shortcut().is_some() && c.last.is_none());
+        assert!(shortcut().is_some());
         cfg.offline.enabled = false;
         c.configure(&cfg);
+        assert!(shortcut().is_none());
+    }
+
+    #[test]
+    fn offline_detection_and_profile_names() {
+        assert_eq!(detect("این یک متن فارسی است"), Some("fa"));
+        assert_eq!(detect("This text was selected in a browser."), Some("en"));
+        assert_eq!(detect("123"), None);
+        assert_eq!(detect("Hello world"), Some("en"));
+        assert_eq!(detect("سلام دنیا"), Some("fa"));
+        for &(code, name) in tiny::LANGUAGES {
+            assert_eq!(language_code(name), Some(code));
+        }
     }
 }

@@ -28,6 +28,7 @@ name = "Walkie"
 path = "src/bin/walkie.rs"
 
 [dependencies]
+whatlang = "0.18"
 # Vendored from the pinned revision in src/tiny/catalog.rs without the 1.5 GB model tree.
 tinytranslate = { path = "vendor/tinytranslate" }
 tinyasr = { git = "https://github.com/dkaraush/tinyasr", rev = "169abbc3984a909935e89b4b538fa70844863233" }

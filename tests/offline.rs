@@ -52,7 +52,7 @@ fn changing_dictation_and_saving_preserves_offline_preferences() {
 }
 
 #[test]
-fn both_ai_switches_gate_offline_even_without_a_model_or_active_profile() {
+fn selected_text_translation_coexists_with_both_ai_switches() {
     let mut cfg = enabled();
     cfg.ai_polish.model.clear();
     cfg.ai_polish.enhance_clean = false;
@@ -65,12 +65,26 @@ fn both_ai_switches_gate_offline_even_without_a_model_or_active_profile() {
                 cfg.translation.enabled = profiles;
                 assert_eq!(
                     offline::available(&cfg),
-                    enabled && !polish && !profiles,
+                    enabled,
                     "offline={enabled}, polish={polish}, profiles={profiles}"
                 );
             }
         }
     }
+}
+
+#[test]
+fn selection_shortcut_rejects_profile_cycle_and_direct_bindings() {
+    let mut cfg = enabled();
+    cfg.translation.enabled = true;
+    cfg.translation.cycle_shortcut = "Shift+F8".into();
+    cfg.translation.profiles[0].shortcut = "Shift+F9".into();
+    for key in ["Shift+F8", "Shift+F9"] {
+        cfg.offline.shortcut = key.into();
+        assert!(offline::validate(&cfg).unwrap_err().contains("conflict"));
+    }
+    cfg.offline.shortcut = "Shift+F10".into();
+    assert!(offline::available(&cfg));
 }
 
 #[test]

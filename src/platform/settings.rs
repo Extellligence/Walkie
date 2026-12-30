@@ -2035,7 +2035,7 @@ unsafe fn submit(hwnd: HWND, raw: *mut Model) {
                 let (ai_cfg, ai_key, clear_key) = unsafe { read_ai_from_dialog(m) };
                 let saved = m.base.ai_polish.clone().unwrap_or_default();
                 let new_key = !ai_key.trim().is_empty();
-                if endpoint_must_be_valid(&saved, m.base.translation.enabled, &ai_cfg, new_key, clear_key) {
+                if endpoint_must_be_valid(&saved, m.base.translation.requires_ai_provider(), &ai_cfg, new_key, clear_key) {
                     unsafe { check_ai_then_save(hwnd, m, ai_cfg) };
                     return;
                 }

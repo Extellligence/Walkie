@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use super::{Field, MAX_UNITS, Range, inject};
+use super::{Field, MAX_UNITS, inject};
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::Controls::{
-    EM_GETLIMITTEXT, EM_GETPASSWORDCHAR, EM_GETSEL, EM_REPLACESEL, EM_SETSEL,
+    EM_GETLIMITTEXT, EM_GETPASSWORDCHAR, EM_GETSEL, EM_REPLACESEL,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -41,14 +41,10 @@ pub(super) fn identity(target: &inject::Target) -> Option<Identity> {
         }
         let n = GetClassNameW(hwnd, name.as_mut_ptr(), name.len() as i32);
         let class = String::from_utf16_lossy(&name[..n as usize]).to_ascii_lowercase();
-        let automation = if matches!(
-            class.as_str(),
-            "edit" | "richedit20w" | "richedit50w" | "richeditd2dpt"
-        ) {
-            if GetWindowLongW(hwnd, GWL_STYLE)
-                & (ES_PASSWORD | ES_READONLY | ES_NUMBER | ES_UPPERCASE | ES_LOWERCASE)
-                != 0
-            {
+        // RichEdit paragraph markers do not always match WM_GETTEXT's
+        // CRLF representation. Use UIA's actual selected range there.
+        let automation = if class == "edit" {
+            if GetWindowLongW(hwnd, GWL_STYLE) & ES_PASSWORD != 0 {
                 return None;
             }
             None
@@ -113,7 +109,15 @@ pub(super) fn read(id: &Identity) -> Option<Field> {
     if selection.start > selection.end || selection.end > n {
         return None;
     }
-    Some(Field { value, selection })
+    let text = String::from_utf16(value.get(selection.clone())?).ok()?;
+    let editable = unsafe { GetWindowLongW(id.window as HWND, GWL_STYLE) }
+        & (ES_READONLY | ES_NUMBER | ES_UPPERCASE | ES_LOWERCASE)
+        == 0;
+    Some(Field {
+        text,
+        remaining: n - selection.len(),
+        range: editable.then_some(selection),
+    })
 }
 
 pub(super) fn writable(id: &Identity, length: usize) -> bool {
@@ -123,16 +127,9 @@ pub(super) fn writable(id: &Identity, length: usize) -> bool {
     send(id, EM_GETLIMITTEXT, 0, 0).is_some_and(|limit| length <= limit)
 }
 
-pub(super) fn select(id: &Identity, range: Range<usize>) -> Option<()> {
+pub(super) fn write(id: &Identity, expected: &str, text: &str) -> Option<()> {
     if let Some(token) = id.automation {
-        return automation::select(token, range);
-    }
-    send(id, EM_SETSEL, range.start, range.end as isize).map(drop)
-}
-
-pub(super) fn write(id: &Identity, text: &str) -> Option<()> {
-    if let Some(token) = id.automation {
-        return automation::write(token, text);
+        return automation::write(token, expected, text);
     }
     let value: Vec<_> = text.encode_utf16().chain([0]).collect();
     send(id, EM_REPLACESEL, 1, value.as_ptr() as isize).map(drop)
@@ -143,7 +140,9 @@ pub(super) fn write(id: &Identity, text: &str) -> Option<()> {
 #[test]
 fn native_edit_changes_only_the_verified_range_and_supports_undo() {
     use std::ptr::{null, null_mut};
-    use windows_sys::Win32::UI::Controls::{EM_SETPASSWORDCHAR, EM_UNDO};
+    use windows_sys::Win32::UI::Controls::{
+        EM_SETPASSWORDCHAR, EM_SETREADONLY, EM_SETSEL, EM_UNDO,
+    };
     let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<_>>();
     let hwnd = unsafe {
         CreateWindowExW(
@@ -169,18 +168,22 @@ fn native_edit_changes_only_the_verified_range_and_supports_undo() {
         automation: None,
     };
     assert!(writable(&id, 12));
-    select(&id, 4..10).unwrap();
-    let hello = "hello ".encode_utf16().collect::<Vec<_>>();
-    assert!(read(&id).unwrap().matches(4, &hello, true));
-    write(&id, "سلام ").unwrap();
-    let actual = read(&id).unwrap();
-    assert_eq!(String::from_utf16(&actual.value).unwrap(), "A🙂 سلام !");
-    assert_eq!(actual.selection, 9..9);
+    send(&id, EM_SETSEL, 4, 10).unwrap();
+    let hello = read(&id).unwrap();
+    assert_eq!(hello.text, "hello ");
+    assert_eq!(hello.range, Some(4..10));
+    send(&id, EM_SETREADONLY, 1, 0).unwrap();
+    let readonly = read(&id).unwrap();
+    assert_eq!(readonly.text, "hello ");
+    assert!(readonly.range.is_none());
+    send(&id, EM_SETREADONLY, 0, 0).unwrap();
+    write(&id, "hello ", "سلام ").unwrap();
+    assert_eq!(read(&id).unwrap().range, Some(9..9));
+    send(&id, EM_SETSEL, 0, -1).unwrap();
+    assert_eq!(read(&id).unwrap().text, "A🙂 سلام !");
     send(&id, EM_UNDO, 0, 0).unwrap();
-    assert_eq!(
-        String::from_utf16(&read(&id).unwrap().value).unwrap(),
-        "A🙂 hello !"
-    );
+    send(&id, EM_SETSEL, 0, -1).unwrap();
+    assert_eq!(read(&id).unwrap().text, "A🙂 hello !");
     send(&id, EM_SETPASSWORDCHAR, b'*' as usize, 0).unwrap();
     assert!(read(&id).is_none());
     unsafe {
