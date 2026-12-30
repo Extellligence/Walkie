@@ -17,7 +17,8 @@ use crate::polish::{AppCategory, SnippetRule, StyleMap, VocabRule, WritingStyle}
 pub enum Ptt {
     /// Shortcut pressed: start a new recording session.
     Down,
-    Offline,
+    /// Hook generation shared by both taps until Escape or dispatch.
+    Offline(u64),
     Prefix,
     Switch(crate::translation::Switch),
     BlockedSelector,

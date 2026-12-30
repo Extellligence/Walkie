@@ -831,14 +831,14 @@ fn apply_transition(
             && !(chord.ctrl && chord.alt && local.down[VK_RMENU as usize] && local.down[VK_LCONTROL as usize])
     };
     if pressed && !was_down && let Some((chord, event)) = crate::offline::shortcut()
-        .filter(exact).map(|chord| (chord, Ptt::Offline))
-        .or_else(|| crate::translation::matching(exact).map(|(chord, request)| (chord, Ptt::Switch(request))))
+        .filter(exact).map(|chord| (chord, None))
+        .or_else(|| crate::translation::matching(exact).map(|(chord, request)| (chord, Some(request))))
         && reconcile_modifiers(chord, vk, &mut local.down, &phys_down) {
         local.menu_mask |= needs_menu_mask(chord);
         if !local.gesture.select_mode(configured.blocks(chord)) { return Some(Ptt::BlockedSelector); }
         local.active_chord = Some(chord);
         armed.store(false, Ordering::Release);
-        return Some(event);
+        return Some(event.map_or_else(crate::offline::shortcut_pressed, Ptt::Switch));
     }
     if local.gesture.is_awaiting_release() {
         let active = local.active_chord.unwrap_or(configured);
@@ -907,7 +907,7 @@ fn keyboard_transition(
         return (None, true);
     }
     let event = apply_transition(local, configured, armed, vk, pressed, phys_down);
-    if pressed && event.is_some() && (vk == configured.vk || matches!(event, Some(Ptt::Switch(_) | Ptt::Offline | Ptt::BlockedSelector))) && !is_modifier(vk) {
+    if pressed && event.is_some() && (vk == configured.vk || matches!(event, Some(Ptt::Switch(_) | Ptt::Offline(_) | Ptt::BlockedSelector))) && !is_modifier(vk) {
         local.swallowed[vk as usize] = true;
         return (event, true);
     }
@@ -928,7 +928,7 @@ fn mouse_should_swallow(
     transition_event: Option<Ptt>,
 ) -> bool {
     if pressed {
-        if transition_event.is_some() && (configured.vk == vk || matches!(transition_event, Some(Ptt::Switch(_) | Ptt::Offline | Ptt::BlockedSelector))) {
+        if transition_event.is_some() && (configured.vk == vk || matches!(transition_event, Some(Ptt::Switch(_) | Ptt::Offline(_) | Ptt::BlockedSelector))) {
             local.swallowed[vk as usize] = true;
             return true;
         }

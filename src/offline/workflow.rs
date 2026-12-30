@@ -11,7 +11,7 @@ use crate::platform::{
     inject,
 };
 use crate::{
-    app::Event,
+    app::{Event, Ptt},
     config::{self, Config},
     tiny,
 };
@@ -24,10 +24,25 @@ use std::time::{Duration, Instant};
 
 static KEY: RwLock<Option<Chord>> = RwLock::new(None);
 
-// Escape runs on the input hook before a picker exists. The timer may already
-// be queued, so it must claim its own token before starting any work.
+// Arm at the hook, before either event queue. A second tap shares the live
+// generation. Escape and dispatch both retire it, so neither a stale queued
+// press nor its timer can consume a later shortcut.
 static NEXT_QUICK: AtomicU64 = AtomicU64::new(1);
 static QUICK: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn shortcut_pressed() -> Ptt {
+    let next = NEXT_QUICK.fetch_add(1, Ordering::Relaxed);
+    let id = QUICK
+        .compare_exchange(0, next, Ordering::AcqRel, Ordering::Acquire)
+        .map_or_else(|active| active, |_| next);
+    Ptt::Offline(id)
+}
+
+pub fn discard_shortcut(id: u64) -> bool {
+    QUICK
+        .compare_exchange(id, 0, Ordering::AcqRel, Ordering::Acquire)
+        .is_ok()
+}
 
 pub(crate) fn cancel_pending() -> bool {
     QUICK.swap(0, Ordering::AcqRel) != 0
@@ -342,11 +357,7 @@ impl Controller {
     }
 
     fn take_pending(&mut self) -> bool {
-        self.pending.take().is_some_and(|id| {
-            QUICK
-                .compare_exchange(id, 0, Ordering::AcqRel, Ordering::Acquire)
-                .is_ok()
-        })
+        self.pending.take().is_some_and(discard_shortcut)
     }
 
     fn invalidate(&mut self) {
@@ -376,14 +387,17 @@ impl Controller {
         picker::close();
         self.last = item;
     }
-    pub fn show(&mut self, cfg: &Config, tx: &Sender<Event>) {
-        if !available(cfg) || self.task.is_some() || self.choosing.is_some() {
+    pub fn show(&mut self, id: u64, cfg: &Config, tx: &Sender<Event>) {
+        if QUICK.load(Ordering::Acquire) != id {
             return;
         }
-        if !self.take_pending() && self.quick_target(cfg).is_some() {
-            let id = NEXT_QUICK.fetch_add(1, Ordering::Relaxed);
+        if !available(cfg) || self.task.is_some() || self.choosing.is_some() {
+            discard_shortcut(id);
+            return;
+        }
+        let second_tap = self.pending.take() == Some(id);
+        if !second_tap && self.quick_target(cfg).is_some() {
             self.pending = Some(id);
-            QUICK.store(id, Ordering::Release);
             let sender = tx.clone();
             if std::thread::Builder::new()
                 .name("walkie-double-tap".into())
@@ -395,9 +409,11 @@ impl Controller {
             {
                 return;
             }
-            self.take_pending();
+            self.pending = None;
         }
-        self.open_picker(cfg, tx, None);
+        if discard_shortcut(id) {
+            self.open_picker(cfg, tx, None);
+        }
     }
 
     fn quick_target(&self, cfg: &Config) -> Option<String> {
@@ -773,6 +789,46 @@ fn compatibility(cfg: &Config) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    static SHORTCUT_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn press() -> u64 {
+        let Ptt::Offline(id) = shortcut_pressed() else {
+            unreachable!()
+        };
+        id
+    }
+
+    #[test]
+    fn escape_before_core_dispatch_retires_the_queued_shortcut() {
+        let _guard = SHORTCUT_TEST.lock().unwrap();
+        let mut cfg = Config::default();
+        cfg.offline.enabled = true;
+        cfg.offline.favorites = vec!["fa".into()];
+        let mut c = Controller::default();
+        c.remember(Some(Insertion::new("en", "Hello", false, None)));
+        assert_eq!(c.quick_target(&cfg).as_deref(), Some("fa"));
+        let (hook, input) = std::sync::mpsc::channel();
+        let (tx, rx) = std::sync::mpsc::channel();
+        hook.send(shortcut_pressed()).unwrap();
+        drop(hook);
+        crate::translation::relay(input, tx.clone());
+
+        // Hold the core queue until Escape, without relying on scheduler timing.
+        assert!(picker::key(if cfg!(windows) { 27 } else { 53 }));
+        let Event::Ptt(Ptt::Offline(id)) = rx.try_recv().unwrap() else {
+            panic!("missing shortcut")
+        };
+        c.show(id, &cfg, &tx);
+        assert!(c.pending.is_none() && c.choosing.is_none() && c.task.is_none());
+        assert!(rx.recv_timeout(Duration::from_millis(450)).is_err());
+        // A later press must neither revive a stale event nor be lost to it.
+        let fresh = press();
+        assert_ne!(fresh, id);
+        c.show(id, &cfg, &tx);
+        assert!(c.pending.is_none() && c.choosing.is_none());
+        assert!(discard_shortcut(fresh));
+    }
+
     #[test]
     fn quick_target_prefers_default_then_recent_then_english() {
         let mut cfg = Config::default();
@@ -789,6 +845,7 @@ mod tests {
 
     #[test]
     fn escape_during_double_tap_window_prevents_quick_translation() {
+        let _guard = SHORTCUT_TEST.lock().unwrap();
         let mut cfg = Config::default();
         cfg.offline.enabled = true;
         cfg.offline.favorites = vec!["en".into()];
@@ -796,7 +853,7 @@ mod tests {
         let mut c = Controller::default();
         c.remember(Some(Insertion::new("fa", "سلام", true, None)));
         let (tx, rx) = std::sync::mpsc::channel();
-        c.show(&cfg, &tx);
+        c.show(press(), &cfg, &tx);
         assert!(c.pending.is_some());
         assert!(picker::key(if cfg!(windows) { 27 } else { 53 }));
         let Event::Offline(action @ Action::Quick(_)) =
@@ -811,14 +868,17 @@ mod tests {
 
     #[test]
     fn new_dictation_invalidates_a_delayed_single_press() {
+        let _guard = SHORTCUT_TEST.lock().unwrap();
         let mut cfg = Config::default();
         cfg.offline.enabled = true;
         let mut saved = cfg.clone();
         let mut c = Controller::default();
-        c.pending = Some(5);
+        let id = press();
+        c.pending = Some(id);
         c.remember(Some(Insertion::new("fa", "سلام", true, None)));
         let (tx, rx) = std::sync::mpsc::channel();
-        c.handle(Action::Quick(5), &mut cfg, &mut saved, &tx);
+        assert!(!cancel_pending());
+        c.handle(Action::Quick(id), &mut cfg, &mut saved, &tx);
         assert!(c.choosing.is_none() && rx.try_recv().is_err());
     }
 
@@ -826,15 +886,16 @@ mod tests {
     #[test]
     #[ignore = "opens the native picker on an interactive desktop"]
     fn double_tap_opens_picker_instead_of_running_quick_translation() {
+        let _guard = SHORTCUT_TEST.lock().unwrap();
         let mut cfg = Config::default();
         cfg.offline.enabled = true;
         let mut saved = cfg.clone();
         let mut c = Controller::default();
         c.remember(Some(Insertion::new("fa", "سلام", true, None)));
         let (tx, rx) = std::sync::mpsc::channel();
-        c.show(&cfg, &tx);
+        c.show(press(), &cfg, &tx);
         assert!(c.pending.is_some() && c.choosing.is_none());
-        c.show(&cfg, &tx);
+        c.show(press(), &cfg, &tx);
         assert!(c.pending.is_none() && c.choosing.is_some());
         let Event::Offline(action @ Action::Quick(_)) =
             rx.recv_timeout(Duration::from_secs(2)).unwrap()

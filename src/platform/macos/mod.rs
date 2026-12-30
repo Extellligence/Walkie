@@ -768,7 +768,7 @@ fn run_core_loop(
 
         match event {
             Event::Offline(action) => offline_work.handle(action, &mut app.cfg, &mut app.persisted_cfg, &app.tx),
-            Event::Ptt(Ptt::Offline) => offline_work.show(&app.cfg, &app.tx),
+            Event::Ptt(Ptt::Offline(id)) => offline_work.show(id, &app.cfg, &app.tx),
             // Typed after the older dictation it would otherwise overtake.
             Event::Translated(generation, result) if dictations.busy() => {
                 held_translation = Some(Event::Translated(generation, result));
@@ -901,7 +901,8 @@ fn run_core_loop(
                                 switching = Some(request);
                                 return ptt::Signal::Cancel;
                             }
-                            Ok(Event::Ptt(Ptt::Down | Ptt::Offline)) => {}
+                            Ok(Event::Ptt(Ptt::Down)) => {}
+                            Ok(Event::Ptt(Ptt::Offline(id))) => { offline::discard_shortcut(id); }
                             Ok(Event::Cmd(Cmd::Quit)) => {
                                 quit_requested = true;
                                 return ptt::Signal::Cancel;

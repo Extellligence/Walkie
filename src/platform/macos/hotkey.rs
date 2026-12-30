@@ -1204,14 +1204,14 @@ unsafe extern "C-unwind" fn tap_callback(
                             || is_key_physically_down(KC_FN))
                         && Chord { function: false, ..*chord }.modifiers_held()
                 };
-                crate::offline::shortcut().filter(exact).map(|chord| (chord, Ptt::Offline))
-                    .or_else(|| crate::translation::matching(exact).map(|(chord, request)| (chord, Ptt::Switch(request))))
+                crate::offline::shortcut().filter(exact).map(|chord| (chord, None))
+                    .or_else(|| crate::translation::matching(exact).map(|(chord, request)| (chord, Some(request))))
             } else { None };
             if let Some((chord, event)) = selector {
                 let switch = inner.gesture.select_mode(configured.blocks(chord));
                 if switch { inner.active_chord = Some(chord); }
                 if !is_modifier(code) { inner.swallowed[code as usize] = true; }
-                (switch.then_some(event), !is_modifier(code))
+                (switch.then(|| event.map_or_else(crate::offline::shortcut_pressed, Ptt::Switch)), !is_modifier(code))
             } else if inner.gesture.is_awaiting_release() {
                 let wait_chord = inner.active_chord.unwrap_or(configured);
                 if !pressed && !wait_chord.any_member_except(Some(code)) {
