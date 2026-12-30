@@ -32,6 +32,16 @@
   <img src="assets/readme/features.svg" alt="Walkie key features" width="100%" />
 </p>
 
+## Offline Translation
+
+1. Open **Settings → Offline Translation**, enable the shortcut and save. The default is **Ctrl+Alt+T** on Windows and **Ctrl+Option+T** on macOS. Choose **Record shortcut** or enter a different chord or function key. Turn off both **AI Polish** and **AI Translation Profiles** first. Either switch pauses the shortcut and clears the pending dictation.
+2. Dictate as usual. After the words appear, press the translation shortcut without selecting anything. One press translates to your default. To choose another language, hold the modifiers and tap the final key twice within 350 ms (for example **Ctrl+Alt+T, T**). Search by an English language name or code, use the arrows and **Enter**, or click a language. **Esc** cancels a pending single press, dismisses the picker or cancels work. Favorites appear first, followed by the six most recent targets.
+3. Walkie uses the speech recognizer’s source language. It replaces only a verified insertion in the original field. If the editor, caret, text or focus cannot be verified, Walkie leaves your clipboard untouched and offers **Copy translation** for 30 seconds. The original dictation remains in History according to your existing settings.
+
+[**tinytranslate**](https://github.com/dkaraush/tinytranslate) runs on your device with no API key. The engine supports 82 languages and 6,642 directions. Dictation sources depend on installed speech packs. Regional targets share their base pack. The first translation downloads missing model components from GitHub. No text or audio is sent for translation. For travel, choose **From** and **To** in settings and click **Download** for each direction you need. **Set default** moves a target to the top of your favorites. Without favorites, Walkie uses the last target or English. **Remove** deletes both directions for that language. The shared core stays until the last pack is removed.
+
+See [offline setup and safety limits](docs/offline-translation.md) and [verification steps](docs/offline-qa.md).
+
 ## History and activity
 
 Open **History** and enable **Save history locally** to keep future dictations on this device. There is no entry count or file size cap. History shows the number of entries, the date and time of each dictation, and your retention policy. Use **Delete** to remove one entry or **Clear History** to remove all entries and saved activity totals. Turning saving back on leaves earlier session-only text off disk.

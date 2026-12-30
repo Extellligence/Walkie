@@ -352,6 +352,12 @@ fn lock_view() -> MutexGuard<'static, View> {
     }
 }
 
+/// Sample once per recording, outside the meter and transcript redraw loops.
+pub(crate) fn recording_dark() -> bool {
+    let theme = view_slot().try_lock().map(|view| view.theme).unwrap_or_default();
+    resolve_dark(theme)
+}
+
 pub fn update(change: impl FnOnce(&mut View)) {
     let mut view = lock_view();
     change(&mut view);
@@ -534,6 +540,7 @@ enum Zone {
     OpenSettingsDlg,
     ActivityDay(usize),
     QuickStyle(usize),
+    OpenOffline,
     OpenAiTab,
     OpenHistoryTab,
     CopyRecent(usize),
@@ -1056,6 +1063,7 @@ fn zones(m: &Model, view: &View) -> Vec<(Zone, RECT)> {
             out.push((Zone::Quit, rect(dpi, x0 + pw - 108, y0, x0 + pw, y0 + 28)));
             // Card 1: Shortcut & Mic (2-row layout matching macOS)
             let c1 = y0 + 34;
+            out.push((Zone::OpenOffline, rect(dpi, x0 + pw - 302, y0, x0 + pw - 116, y0 + 28)));
             out.push((Zone::Edit(EditField::SetChord), rect(dpi, x0 + 124, c1 + 30, x0 + pw - 266, c1 + 58)));
             out.push((Zone::SetRecordShortcut, rect(dpi, x0 + pw - 258, c1 + 30, x0 + pw - 108, c1 + 58)));
             out.push((Zone::SetApplyShortcut, rect(dpi, x0 + pw - 100, c1 + 30, x0 + pw - 16, c1 + 58)));
@@ -2038,6 +2046,7 @@ fn act(m: &mut Model, zone: Zone) -> bool {
             sync_model_from_view(m, &view);
         }
         Zone::OpenHistoryTab => m.page = Page::History,
+        Zone::OpenOffline => send(Cmd::OpenOffline),
         Zone::OpenAiTab => {
             m.page = Page::Ai;
             m.ai_subtab = 0;
@@ -3693,6 +3702,7 @@ fn draw_settings(m: &Model, c: &Canvas, p: &Palette, view: &View) {
 
     c.text("Settings", &rect(dpi, x0, y0, x0 + 260, y0 + 28), f.title.as_ref(), p.text_primary, Align::Left);
     draw_button(c, p, dpi, x0 + pw - 108, y0, x0 + pw, y0 + 28, "Quit Walkie", f.small_bold.as_ref(), Kind::DangerGhost, m.hover == Some(Zone::Quit));
+    draw_button(c, p, dpi, x0 + pw - 302, y0, x0 + pw - 116, y0 + 28, "Offline Translation…", f.small_bold.as_ref(), Kind::Quiet, m.hover == Some(Zone::OpenOffline));
 
     // Card 1: Shortcut & Microphone (2-row layout matching macOS)
     let c1 = y0 + 34;
