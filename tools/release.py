@@ -252,7 +252,8 @@ def finalize(tag, sha, receipt=None):
         directory = Path(tmp)
         verify_downloads(tag, digests, directory)
         sums = directory / SUMS
-        sums.write_text(checksums(digests), encoding="ascii")
+        # Keep the published checksum bytes identical on Windows and macOS.
+        sums.write_bytes(checksums(digests).encode("ascii"))
         endpoint = f"releases/{draft['id']}"
         fresh = api(endpoint)
         check_draft(fresh, tag, sha)

@@ -111,6 +111,7 @@ struct Job {
 
 /// A dictation that has been typed, or could not be.
 pub struct Outcome {
+    pub inserted: Option<crate::offline::Insertion>,
     pub utterance: Utterance,
     pub target: inject::Target,
     pub style: WritingStyle,
@@ -144,6 +145,7 @@ impl Queue {
                 style: job.style,
                 text: job.text,
                 detail: String::from("Walkie was closed before this was typed"),
+                inserted: None,
                 typed: false,
                 note: None,
             })
@@ -246,13 +248,22 @@ fn deliver(job: Job, cfg: &Config, dry_run: bool) -> Outcome {
     if cfg.trailing_space {
         typing.push(' ');
     }
+    let mut inserted = None;
     let (detail, typed) = if text.trim().is_empty() {
         (format!("{lang} — nothing heard, try again"), false)
     } else if dry_run {
         (format!("{lang} · {typing}"), true)
     } else {
+        let track = crate::offline::available(cfg) && target.allows_history() && !job.asked;
+        let before = track.then(|| crate::offline::replacement::before(&target)).flatten();
         match inject::deliver(&typing, &target, cfg.delivery_mode) {
             Ok((n, extra)) => {
+                if track && target.allows_history() {
+                    inserted = Some(crate::offline::Insertion::new(
+                        &utterance.lang, &text, cfg.trailing_space,
+                        crate::offline::replacement::capture(&target, &typing, before),
+                    ));
+                }
                 let extra = extra.map(|s| format!(" · {s}")).unwrap_or_default();
                 let ms = utterance.release_to_text_ms;
                 (format!("{lang} ({}) · {n} character(s) · {ms:.0} ms{extra}", target.app_name), true)
@@ -260,7 +271,7 @@ fn deliver(job: Job, cfg: &Config, dry_run: bool) -> Outcome {
             Err(e) => (format!("{lang} — could not type: {e}"), false),
         }
     };
-    Outcome { utterance, target, style, text, detail, typed, note }
+    Outcome { utterance, target, style, text, detail, typed, note, inserted }
 }
 
 #[cfg(test)]

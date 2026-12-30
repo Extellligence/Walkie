@@ -1411,6 +1411,10 @@ version = "0.1.0"
 source = "git+https://github.com/dkaraush/tinylid?rev=64739ceb84a49d2b57bf2b017ac5a70cb6659a4f#64739ceb84a49d2b57bf2b017ac5a70cb6659a4f"
 
 [[package]]
+name = "tinytranslate"
+version = "0.2.0"
+
+[[package]]
 name = "tokio"
 version = "1.54.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1579,7 +1583,9 @@ dependencies = [
  "serde_json",
  "tinyasr",
  "tinylid",
+ "tinytranslate",
  "ureq",
+ "windows",
  "windows-sys 0.61.2",
 ]
 

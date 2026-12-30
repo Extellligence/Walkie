@@ -918,6 +918,7 @@ enum ButtonKind {
 
 #[derive(Clone, Copy)]
 enum PillAction {
+    OpenOffline,
     OpenSettings,
     RecheckPermissions,
     CopyLast,
@@ -2339,6 +2340,7 @@ fn dispatch_pill_action(action: PillAction) {
         let Some(s) = guard.as_ref() else { return };
         let tx = &s.target.ivars().tx;
         match action {
+            PillAction::OpenOffline => { let _ = tx.send(Event::Cmd(Cmd::OpenOffline)); }
             PillAction::OpenSettings => {
                 s.target.ivars().tab.set(TAB_SETTINGS);
                 apply_tab(s, TAB_SETTINGS);
@@ -4838,6 +4840,13 @@ fn ensure_window(mtm: MainThreadMarker, tx: Sender<Event>) {
             &primary,
         ));
 
+        p_set.addSubview(&PillButtonView::new(
+            mtm,
+            NSRect::new(NSPoint::new(pw - 192.0, 0.0), NSSize::new(192.0, 30.0)),
+            "Offline Translation…",
+            ButtonKind::Quiet,
+            PillAction::OpenOffline,
+        ));
         let set_scroll = make_scroll(
             mtm,
             NSRect::new(NSPoint::new(0.0, 36.0), NSSize::new(pw, ph - 36.0)),

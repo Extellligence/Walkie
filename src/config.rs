@@ -147,6 +147,7 @@ pub struct Config {
     pub styles: StyleMap,
     /// Strictly opt-in AI polish configuration (default OFF; env var key only).
     pub ai_polish: AiPolishConfig,
+    pub offline: crate::offline::Preferences,
     pub translation: crate::translation::TranslationConfig,
     /// Opt-in local disk history (`history.json` in non-roaming local app data).
     /// Defaults to `false` so upgrading users never silently persist transcripts.
@@ -194,6 +195,7 @@ impl Default for Config {
             snippets: Vec::new(),
             styles: StyleMap::default(),
             ai_polish: AiPolishConfig::default(),
+            offline: Default::default(),
             translation: Default::default(),
             history_enabled: false,
             store_raw_text: false,
